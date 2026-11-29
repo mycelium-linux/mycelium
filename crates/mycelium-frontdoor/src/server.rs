@@ -579,6 +579,11 @@ async fn proxy(State(state): State<FrontdoorState>, request: Request<Body>) -> R
             }
             forwarded = forwarded.header(name, value);
         }
+        if route.preserve_host {
+            // Scribe and other host-checking Spores must see the canonical
+            // name, not the loopback or mesh authority the frontdoor dials.
+            forwarded = forwarded.header("host", &host);
+        }
         forwarded = forwarded
             .header("x-forwarded-host", &host)
             .header("x-forwarded-proto", state.forwarded_proto);
@@ -1078,6 +1083,7 @@ fn default_routes() -> Vec<Route> {
         hosts: vec!["*".into()],
         upstreams: vec!["http://127.0.0.1:4000".into()],
         service_kind: None,
+        preserve_host: false,
         remote_token_env: None,
         remote_token_file: None,
         priority: 0,
@@ -1125,6 +1131,7 @@ mod tests {
             hosts: vec!["ai.myc".into()],
             upstreams: upstreams.iter().map(|url| (*url).into()).collect(),
             service_kind: kind.map(str::to_owned),
+            preserve_host: false,
             remote_token_env: None,
             remote_token_file: None,
             priority: 0,
