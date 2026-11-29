@@ -15,7 +15,7 @@ struct MyceliumMenuBarApp: App {
         } label: {
             Image(nsImage: model.menuBarImage)
                 .renderingMode(.template)
-                .accessibilityLabel("Mycelium")
+                .accessibilityLabel(LaneProfile.current.displayName)
         }
         .menuBarExtraStyle(.window)
 

@@ -155,3 +155,50 @@ fixture:
 ```sh
 scripts/workspace-lane-demo.sh
 ```
+
+## Internal macOS Alpha/Canary testbed
+
+`packaging/macos/build-lane-apps.sh` assembles two launcher bundles from the
+existing `MyceliumMenuBar` source:
+
+| | Alpha | Canary |
+|---|---|---|
+| App | `Mycelium A.app` | `Mycelium Canary.app` |
+| Bundle ID | `dev.fpl.mycelium.alpha` | `dev.fpl.mycelium.canary` |
+| Feed channel | `stable` | `canary` |
+| Lane root | `~/.mycelium-lanes/alpha` | `~/.mycelium-lanes/canary` |
+| VFS namespace | `alpha/vfs` | `canary/vfs` |
+| Loam socket | `alpha/loam/loamd.sock` | `canary/loam/loamd.sock` |
+| Loam port | 48901 | 48902 |
+| Keychain service | `dev.fpl.mycelium.alpha` | `dev.fpl.mycelium.canary` |
+
+Each bundle embeds `Contents/Resources/LaneProfile.json`. The app passes that
+profile's home, socket, cache, VFS root, spores root, Loam socket/port, Keychain
+service and update feed to every `mycelium` child process. The two bundles use
+the same Swift executable but cannot share a lane by accident.
+
+The Alpha bundle maps to the lane client's stable feed and is the only track
+permitted to own system DNS/tunnel/privileged ingress. On a host where the
+production install already owns those, the testbed leaves them alone and uses
+the isolated lane paths; replacing production is a separate cutover.
+
+Canary builds can be stamped without changing the semantic version:
+
+```sh
+MYCELIUM_BUILD_MARKER=canary-20261129 cargo build --release -p mycelium-cli --features iroh-sync
+```
+
+The marker appears only in `_self-check`; it is diagnostic and never participates
+in version selection or signature verification.
+
+Signing:
+
+```sh
+packaging/macos/build-lane-apps.sh \
+  --identity "Developer ID Application: …" \
+  --lane-root "$HOME/.mycelium-lanes"
+```
+
+`--notarize PROFILE` uses an existing `notarytool` keychain profile. Without one
+the script still signs with Developer ID but says the app is un-notarized; that
+is not a Gatekeeper pass and must not be presented as one.
