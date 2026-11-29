@@ -34,6 +34,7 @@ struct Spore: Identifiable, Hashable {
     let hosts: [String]
     let modulePath: String?
     let hasWebSurface: Bool
+    let webEntry: String?
 
     var openURL: String? {
         guard let host = hosts.first, !host.isEmpty else { return nil }
@@ -289,6 +290,21 @@ final class MyceliumModel: ObservableObject {
                 found[spore.id] = spore
             }
         }
+        // Docs web is still a separate host process from the PR #61 slice, not
+        // yet a Loam static surface. Present it in the same launcher until the
+        // Spores owner makes it one.
+        if let docs = LaneProfile.current.docsURL, URL(string: docs) != nil {
+            found["dev.fungos.docs-web"] = Spore(
+                id: "dev.fungos.docs-web",
+                name: "docs",
+                title: "Docs",
+                path: URL(fileURLWithPath: LaneProfile.current.myceliumHome),
+                hosts: [],
+                modulePath: nil,
+                hasWebSurface: true,
+                webEntry: nil
+            )
+        }
         spores = found.values.sorted { $0.displayTitle.localizedCaseInsensitiveCompare($1.displayTitle) == .orderedAscending }
     }
 
@@ -320,6 +336,8 @@ final class MyceliumModel: ObservableObject {
             case ("spore", "title"): values["title"] = value
             case ("module", "path"): values["module"] = value
             case ("surfaces", "kind") where value == "web": webSurface = true
+            case ("surfaces", "entry") where webSurface || value.hasSuffix("drive.html") || value.hasSuffix("index.html"):
+                values["web-entry"] = value
             case ("http", "hosts"):
                 hosts = value
                     .trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
@@ -341,7 +359,8 @@ final class MyceliumModel: ObservableObject {
             path: directory,
             hosts: hosts,
             modulePath: module,
-            hasWebSurface: webSurface || !hosts.isEmpty
+            hasWebSurface: webSurface || !hosts.isEmpty,
+            webEntry: values["web-entry"]
         )
     }
 
@@ -350,6 +369,18 @@ final class MyceliumModel: ObservableObject {
     }
 
     func open(_ spore: Spore) {
+        if spore.id == "dev.fungos.docs-web",
+           let url = LaneProfile.current.docsURL,
+           MyceliumCLI.launchWeb(url: url, title: "Mycelium Canary Docs", profile: LaneProfile.current) {
+            return
+        }
+        // The Files web app uses the lane's Loam listener, but its Drive route
+        // needs the selected desktop. Keep that route in the lane profile.
+        if spore.id == "dev.fungos.files",
+           let url = LaneProfile.current.filesURL,
+           MyceliumCLI.launchWeb(url: url, title: spore.displayTitle, profile: LaneProfile.current) {
+            return
+        }
         if let url = spore.openURL {
             MyceliumCLI.open(url)
             return
@@ -361,9 +392,16 @@ final class MyceliumModel: ObservableObject {
            MyceliumCLI.launchCanvas(module: module, profile: LaneProfile.current) {
             return
         }
-        // A static web surface is served by the lane's own Loam daemon.
+        // A static web surface is served by the lane's own Loam daemon and
+        // presented by the existing Wry host, not the system browser.
         if spore.hasWebSurface, LaneProfile.current.loamPort > 0 {
-            MyceliumCLI.open("http://127.0.0.1:\(LaneProfile.current.loamPort)/")
+            var path = (spore.webEntry as NSString?)?.lastPathComponent ?? ""
+            if path == "index.html" { path = "" }
+            let url = "http://127.0.0.1:\(LaneProfile.current.loamPort)/\(path)"
+            if MyceliumCLI.launchWeb(url: url, title: spore.displayTitle, profile: LaneProfile.current) {
+                return
+            }
+            MyceliumCLI.open(url)
             return
         }
         MyceliumCLI.open("https://home.myc/")

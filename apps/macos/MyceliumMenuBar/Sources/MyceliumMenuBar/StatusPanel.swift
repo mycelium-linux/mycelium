@@ -210,6 +210,13 @@ struct StatusPanel: View {
     private var actions: some View {
         VStack(spacing: 2) {
             menuAction("Open Home", icon: "house") { MyceliumCLI.open("https://home.myc/") }
+            if let docs = LaneProfile.current.docsURL {
+                menuAction("Open Docs", icon: "doc.text") {
+                    if !MyceliumCLI.launchWeb(url: docs, title: "Mycelium Canary Docs", profile: LaneProfile.current) {
+                        MyceliumCLI.open(docs)
+                    }
+                }
+            }
             menuAction("Open Store", icon: "bag") { MyceliumCLI.open("https://store.myc/") }
             menuAction("Spores…", icon: "square.grid.2x2") {
                 NSApp.activate(ignoringOtherApps: true)

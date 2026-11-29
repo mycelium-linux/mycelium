@@ -98,6 +98,28 @@ enum MyceliumCLI {
         }
     }
 
+    /// Open a web surface in the existing Wry host. The webview owns only the
+    /// URL; the lane profile supplies its environment.
+    static func launchWeb(url: String, title: String, profile: LaneProfile) -> Bool {
+        guard let binary = profile.loamWindow else { return false }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: binary)
+        process.arguments = ["--url", url, "--title", title, "--size", "1280x900"]
+        var environment = ProcessInfo.processInfo.environment
+        for (key, value) in profile.environment where !value.isEmpty {
+            environment[key] = value
+        }
+        process.environment = environment
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        do {
+            try process.run()
+            return true
+        } catch {
+            return false
+        }
+    }
+
     /// Launch a native Spore through the existing Canvas host. The host gets
     /// the lane's VFS and Spore roots explicitly, so this cannot fall back to
     /// the production workspace.
