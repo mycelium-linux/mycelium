@@ -6,7 +6,7 @@ import SwiftUI
 @main
 struct MyceliumMenuBarApp: App {
     @NSApplicationDelegateAdaptor(LaneAppDelegate.self) private var appDelegate
-    @StateObject private var model = MyceliumModel()
+    @ObservedObject private var model = MyceliumModel.shared
 
     var body: some Scene {
         MenuBarExtra {
@@ -18,12 +18,5 @@ struct MyceliumMenuBarApp: App {
                 .environmentObject(model)
         }
         .menuBarExtraStyle(.window)
-
-        Window("Spores", id: "spores") {
-            SporesWindow()
-                .environmentObject(model)
-        }
-        .defaultSize(width: 560, height: 460)
-        .windowResizability(.contentMinSize)
     }
 }

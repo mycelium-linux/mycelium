@@ -254,3 +254,7 @@ environment. Native Canvas/`soil:surface` packages continue to launch through
 
 The lane profile carries `filesURL` and `docsURL`; both are loopback-only.
 No public route, Safari handoff, second renderer or second app is introduced.
+
+Dock reopen uses one AppKit window hosting the existing SwiftUI `SporesWindow`,
+not a second SwiftUI window scene. That keeps a single launcher window per lane
+and makes the click work before the menu bar panel has ever been opened.
