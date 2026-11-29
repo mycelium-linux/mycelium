@@ -98,12 +98,21 @@ fn main() {
 }
 
 fn self_check() -> String {
-    format!(
+    let mut value = format!(
         "mycelium {} protocol {} iroh-sync={}",
         env!("CARGO_PKG_VERSION"),
         mycelium_peer_protocol::PROTOCOL_VERSION,
         cfg!(feature = "iroh-sync")
-    )
+    );
+    // A release owner can stamp a build without changing its version or trust
+    // identity. The line is diagnostic only; it never participates in update
+    // selection or signature verification.
+    if let Some(marker) = option_env!("MYCELIUM_BUILD_MARKER") {
+        if !marker.is_empty() {
+            value.push_str(&format!(" build={marker}"));
+        }
+    }
+    value
 }
 
 fn rt_block<'a, F>(fut: F) -> Result<Vec<String>, ClientError>

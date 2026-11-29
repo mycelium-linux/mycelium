@@ -70,7 +70,7 @@ struct StatusPanel: View {
 
     private var subtitle: String {
         if !model.daemonRunning { return model.daemonDetail.isEmpty ? "daemon not running" : model.daemonDetail }
-        var parts: [String] = []
+        var parts: [String] = [LaneProfile.current.displayName]
         if !model.site.isEmpty { parts.append(model.site) }
         parts.append(shortNodeID)
         return parts.joined(separator: " · ")

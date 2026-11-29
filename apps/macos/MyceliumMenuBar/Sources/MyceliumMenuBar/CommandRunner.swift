@@ -28,6 +28,10 @@ enum MyceliumCLI {
            FileManager.default.isExecutableFile(atPath: override) {
             return override
         }
+        if !LaneProfile.current.myceliumBin.isEmpty,
+           FileManager.default.isExecutableFile(atPath: LaneProfile.current.myceliumBin) {
+            return LaneProfile.current.myceliumBin
+        }
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         let candidates = [
             "/usr/local/bin/mycelium",
@@ -53,6 +57,14 @@ enum MyceliumCLI {
             let process = Process()
             process.executableURL = URL(fileURLWithPath: binary)
             process.arguments = arguments
+            // A lane app is not a window onto the production install. Give the
+            // child the lane's home, socket, cache, VFS, Loam endpoint and
+            // Keychain namespace explicitly; never rely on inherited defaults.
+            var environment = ProcessInfo.processInfo.environment
+            for (key, value) in LaneProfile.current.environment where !value.isEmpty {
+                environment[key] = value
+            }
+            process.environment = environment
 
             let out = Pipe()
             let err = Pipe()

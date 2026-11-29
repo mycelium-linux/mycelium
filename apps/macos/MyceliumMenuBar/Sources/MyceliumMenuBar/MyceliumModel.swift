@@ -43,7 +43,7 @@ struct Spore: Identifiable, Hashable {
 
 @MainActor
 final class MyceliumModel: ObservableObject {
-    @Published var hostname = "Mycelium"
+    @Published var hostname = LaneProfile.current.displayName
     @Published var site = ""
     @Published var nodeID = ""
     @Published var daemonRunning = false
@@ -211,9 +211,7 @@ final class MyceliumModel: ObservableObject {
         // The feature can be compiled in while the config says relays are off.
         // Read the same file the daemon follows instead of guessing from the
         // build flag: that is what made the panel disagree with Settings.
-        let home = ProcessInfo.processInfo.environment["MYCELIUM_HOME"]
-            .map(URL.init(fileURLWithPath:))
-            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".mycelium")
+        let home = URL(fileURLWithPath: LaneProfile.current.myceliumHome)
         let path = home.appendingPathComponent("iroh-sync.json")
         guard let data = try? Data(contentsOf: path),
               let value = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
@@ -268,11 +266,7 @@ final class MyceliumModel: ObservableObject {
     // MARK: - Spores
 
     private func loadSpores() {
-        let home = FileManager.default.homeDirectoryForCurrentUser
-        let roots = [
-            home.appendingPathComponent("Library/Application Support/fungOS/spores"),
-            home.appendingPathComponent(".local/share/fungos/spores"),
-        ]
+        let roots = LaneProfile.current.sporesRoots.map(URL.init(fileURLWithPath:))
         var found: [String: Spore] = [:]
         for root in roots {
             guard let children = try? FileManager.default.contentsOfDirectory(
