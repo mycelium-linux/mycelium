@@ -57,6 +57,12 @@ BIN=$(swift build -c release --package-path "$PKG" --show-bin-path)/MyceliumMenu
 mkdir -p "$OUT"
 build_lane() { # profile app-name bundle-id feed-channel feed-name loam-port
     local profile=$1 app_name=$2 bundle_id=$3 feed_channel=$4 feed_name=$5 loam_port=$6
+    local icon
+    case "$profile" in
+        alpha) icon=Alpha ;;
+        canary) icon=Canary ;;
+        *) die "no lane icon for $profile" ;;
+    esac
     local bundle="$OUT/$app_name.app"
     local lane_root="$LANE_ROOT/$profile"
     local feed_root="$lane_root/lanes/$feed_name"
@@ -67,7 +73,20 @@ build_lane() { # profile app-name bundle-id feed-channel feed-name loam-port
     install -m 755 "$BIN" "$bundle/Contents/MacOS/Mycelium"
     install -m 644 "$PKG/Info.plist" "$bundle/Contents/Info.plist"
     cp -R "$PKG/Resources/." "$bundle/Contents/Resources/"
+    # Lane-specific Dock and menu-bar marks. The base resources remain the
+    # fallback for the production/source-build app.
+    install -m 644 "$PKG/Resources/Lanes/$icon/AppIcon.icns" \
+        "$bundle/Contents/Resources/AppIcon.icns"
+    install -m 644 "$PKG/Resources/Lanes/$icon/MenuBarIcon${icon}.png" \
+        "$bundle/Contents/Resources/MenuBarIcon${icon}.png"
+    install -m 644 "$PKG/Resources/Lanes/$icon/MenuBarIcon${icon}@2x.png" \
+        "$bundle/Contents/Resources/MenuBarIcon${icon}@2x.png"
+    install -m 644 "$PKG/Resources/Lanes/$icon/MenuBarIcon${icon}@3x.png" \
+        "$bundle/Contents/Resources/MenuBarIcon${icon}@3x.png"
     /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $bundle_id" "$bundle/Contents/Info.plist"
+    # A lane is a regular Dock app while keeping its MenuBarExtra. Delete the
+    # LSUIElement key rather than relying on a stringly-typed boolean.
+    /usr/libexec/PlistBuddy -c "Delete :LSUIElement" "$bundle/Contents/Info.plist" >/dev/null
     /usr/libexec/PlistBuddy -c "Set :CFBundleName $app_name" "$bundle/Contents/Info.plist"
     /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName $app_name" "$bundle/Contents/Info.plist"
     /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${MYCELIUM_LANE_APP_VERSION:-0.1.0}" "$bundle/Contents/Info.plist"

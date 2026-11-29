@@ -5,6 +5,7 @@ import SwiftUI
 
 @main
 struct MyceliumMenuBarApp: App {
+    @NSApplicationDelegateAdaptor(LaneAppDelegate.self) private var appDelegate
     @StateObject private var model = MyceliumModel()
 
     var body: some Scene {
@@ -13,9 +14,8 @@ struct MyceliumMenuBarApp: App {
                 .environmentObject(model)
                 .onAppear { model.refresh() }
         } label: {
-            Image(nsImage: model.menuBarImage)
-                .renderingMode(.template)
-                .accessibilityLabel(LaneProfile.current.displayName)
+            LaneMenuBarLabel()
+                .environmentObject(model)
         }
         .menuBarExtraStyle(.window)
 

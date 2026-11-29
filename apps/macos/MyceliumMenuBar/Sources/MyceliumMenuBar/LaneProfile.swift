@@ -36,6 +36,22 @@ struct LaneProfile: Decodable {
         return production
     }()
 
+    /// Lane bundles are regular Dock apps. The historical production shape
+    /// remains menu-bar-only.
+    var showsInDock: Bool { lane != "production" }
+
+    var menuBarIconName: String {
+        switch lane {
+        case "alpha": return "MenuBarIconAlpha"
+        case "canary": return "MenuBarIconCanary"
+        default: return "MenuBarIconTemplate"
+        }
+    }
+
+    /// Lane icons are intentionally coloured and use their own badge. The
+    /// production icon keeps the original template treatment.
+    var menuBarIconIsTemplate: Bool { lane == "production" }
+
     var environment: [String: String] {
         [
             "MYCELIUM_HOME": myceliumHome,

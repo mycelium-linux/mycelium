@@ -202,3 +202,24 @@ packaging/macos/build-lane-apps.sh \
 `--notarize PROFILE` uses an existing `notarytool` keychain profile. Without one
 the script still signs with Developer ID but says the app is un-notarized; that
 is not a Gatekeeper pass and must not be presented as one.
+
+### Dock and menu-bar identity
+
+Lane bundles are regular Dock applications while keeping their
+`MenuBarExtra`. The builder removes `LSUIElement` from the lane bundle and the
+app sets `NSApplication.ActivationPolicy.regular`; the source-build app remains
+the historical menu-bar-only `accessory` app. No Dock or system UI preference is
+changed.
+
+Each lane has its own Dock and tray marks:
+
+- Alpha: purple `M` with a cyan `A` badge.
+- Canary: amber `M` with a coral `C` badge.
+
+They reuse the existing brand mark and differ only by lane colour/badge, so the
+same product remains recognisable at Dock and menu-bar size. The tray images are
+non-template colour images for lane builds; production keeps the original
+template treatment.
+
+Clicking a running lane's Dock icon reopens the existing `Spores` window. It does
+not create a second window, a second runtime, or a new UI surface.
