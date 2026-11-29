@@ -85,6 +85,10 @@ final class MyceliumModel: ObservableObject {
     /// it for light/dark and for the selected (inverted) state. A build that
     /// lost its resources still gets a status-bearing SF Symbol.
     var menuBarImage: NSImage {
+        if let image = NSImage(named: LaneProfile.current.menuBarIconName) {
+            image.isTemplate = LaneProfile.current.menuBarIconIsTemplate
+            return image
+        }
         if let image = NSImage(named: "MenuBarIconTemplate") {
             image.isTemplate = true
             return image
