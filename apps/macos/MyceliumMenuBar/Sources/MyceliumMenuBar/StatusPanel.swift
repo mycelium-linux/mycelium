@@ -5,7 +5,6 @@ import SwiftUI
 
 struct StatusPanel: View {
     @EnvironmentObject private var model: MyceliumModel
-    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -219,8 +218,7 @@ struct StatusPanel: View {
             }
             menuAction("Open Store", icon: "bag") { MyceliumCLI.open("https://store.myc/") }
             menuAction("Spores…", icon: "square.grid.2x2") {
-                NSApp.activate(ignoringOtherApps: true)
-                openWindow(id: "spores")
+                LaneWindows.shared.showSpores()
             }
             Divider().padding(.vertical, 3)
             menuAction("Quit Mycelium", icon: "power") { NSApp.terminate(nil) }

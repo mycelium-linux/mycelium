@@ -50,6 +50,7 @@ struct Spore: Identifiable, Hashable {
 
 @MainActor
 final class MyceliumModel: ObservableObject {
+    static let shared = MyceliumModel()
     @Published var hostname = LaneProfile.current.displayName
     @Published var site = ""
     @Published var nodeID = ""
