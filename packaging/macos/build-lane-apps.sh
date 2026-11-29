@@ -107,7 +107,9 @@ build_lane() { # profile app-name bundle-id feed-channel feed-name loam-port
   "loamPort": $loam_port,
   "keychainService": "$bundle_id",
   "updateFeed": "$lane_root/updates",
-  "updateChannel": "$feed_channel"
+  "updateChannel": "$feed_channel",
+  "filesURL": "http://127.0.0.1:$loam_port/drive.html?desktop=personal",
+  "docsURL": "http://127.0.0.1:48903/"
 }
 JSON
     chmod 644 "$profile_json"

@@ -23,6 +23,10 @@ struct LaneProfile: Decodable {
     let keychainService: String
     let updateFeed: String
     let updateChannel: String
+    /// Optional lane web apps. Files uses its Drive route; Docs uses the
+    /// separately running docs-serve slice until it becomes a Loam surface.
+    let filesURL: String?
+    let docsURL: String?
 
     static let current: LaneProfile = {
         if let path = ProcessInfo.processInfo.environment["MYCELIUM_LANE_PROFILE"],
@@ -55,6 +59,18 @@ struct LaneProfile: Decodable {
     /// Existing public Spore host used to launch packages that declare a
     /// native surface. This is the app host already installed by the installer,
     /// not a second runtime.
+    var loamWindow: String? {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        for candidate in [
+            home + "/.local/bin/loam-window",
+            "/usr/local/bin/loam-window",
+            "/opt/homebrew/bin/loam-window",
+        ] where FileManager.default.isExecutableFile(atPath: candidate) {
+            return candidate
+        }
+        return nil
+    }
+
     var canvasHost: String? {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         for candidate in [
@@ -110,7 +126,9 @@ struct LaneProfile: Decodable {
             loamPort: 0,
             keychainService: "dev.fpl.mycelium",
             updateFeed: "",
-            updateChannel: "stable"
+            updateChannel: "stable",
+            filesURL: nil,
+            docsURL: nil
         )
     }()
 }

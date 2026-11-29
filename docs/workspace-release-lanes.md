@@ -241,3 +241,16 @@ surface can read the same isolated namespace the desktop apps use.
 
 Theseus remains a separate image-runtime concern; it is not installed by this
 Spore-launch bridge.
+
+### Wry presentation
+
+Static web surfaces are presented by the existing Wry host
+(`~/.local/bin/loam-window`), not the system browser. Files opens the lane's
+Loam Drive route; Docs is a launcher row backed by the existing
+`docs-serve` slice until the Spores owner lands it as a Loam surface. The host
+receives only the URL, title and size, and the lane profile supplies its
+environment. Native Canvas/`soil:surface` packages continue to launch through
+`canvas-winit` unchanged.
+
+The lane profile carries `filesURL` and `docsURL`; both are loopback-only.
+No public route, Safari handoff, second renderer or second app is introduced.
