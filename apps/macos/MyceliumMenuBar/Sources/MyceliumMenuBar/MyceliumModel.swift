@@ -32,10 +32,16 @@ struct Spore: Identifiable, Hashable {
     let title: String
     let path: URL
     let hosts: [String]
+    let modulePath: String?
+    let hasWebSurface: Bool
 
     var openURL: String? {
         guard let host = hosts.first, !host.isEmpty else { return nil }
         return "https://\(host)"
+    }
+
+    var canOpen: Bool {
+        openURL != nil || modulePath != nil || hasWebSurface
     }
 
     var displayTitle: String { title.isEmpty ? name : title }
@@ -294,6 +300,7 @@ final class MyceliumModel: ObservableObject {
         var section = ""
         var values: [String: String] = [:]
         var hosts: [String] = []
+        var webSurface = false
         for rawLine in text.split(separator: "\n", omittingEmptySubsequences: false) {
             let line = rawLine.trimmingCharacters(in: .whitespaces)
             if line.isEmpty || line.hasPrefix("#") { continue }
@@ -311,6 +318,8 @@ final class MyceliumModel: ObservableObject {
             case ("spore", "id"): values["id"] = value
             case ("spore", "name"): values["name"] = value
             case ("spore", "title"): values["title"] = value
+            case ("module", "path"): values["module"] = value
+            case ("surfaces", "kind") where value == "web": webSurface = true
             case ("http", "hosts"):
                 hosts = value
                     .trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
@@ -322,12 +331,17 @@ final class MyceliumModel: ObservableObject {
             }
         }
         guard let id = values["id"], !id.isEmpty else { return nil }
+        let module = values["module"].map { module in
+            module.hasPrefix("/") ? module : directory.appendingPathComponent(module).path
+        }
         return Spore(
             id: id,
             name: values["name"] ?? id,
             title: values["title"] ?? "",
             path: directory,
-            hosts: hosts
+            hosts: hosts,
+            modulePath: module,
+            hasWebSurface: webSurface || !hosts.isEmpty
         )
     }
 
@@ -338,8 +352,20 @@ final class MyceliumModel: ObservableObject {
     func open(_ spore: Spore) {
         if let url = spore.openURL {
             MyceliumCLI.open(url)
-        } else {
-            MyceliumCLI.open("https://home.myc/")
+            return
         }
+        // Native surfaces use the already-installed Canvas host and the
+        // lane's VFS/Spore roots. No second app or runtime is created.
+        if let module = spore.modulePath,
+           FileManager.default.fileExists(atPath: module),
+           MyceliumCLI.launchCanvas(module: module, profile: LaneProfile.current) {
+            return
+        }
+        // A static web surface is served by the lane's own Loam daemon.
+        if spore.hasWebSurface, LaneProfile.current.loamPort > 0 {
+            MyceliumCLI.open("http://127.0.0.1:\(LaneProfile.current.loamPort)/")
+            return
+        }
+        MyceliumCLI.open("https://home.myc/")
     }
 }

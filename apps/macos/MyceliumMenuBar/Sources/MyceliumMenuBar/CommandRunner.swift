@@ -98,6 +98,34 @@ enum MyceliumCLI {
         }
     }
 
+    /// Launch a native Spore through the existing Canvas host. The host gets
+    /// the lane's VFS and Spore roots explicitly, so this cannot fall back to
+    /// the production workspace.
+    static func launchCanvas(module: String, profile: LaneProfile) -> Bool {
+        guard let binary = profile.canvasHost else { return false }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: binary)
+        process.arguments = [
+            module,
+            "--vfs-root", profile.vfsRoot,
+            "--spores", profile.sporesRoots.first ?? "",
+            "--size", "1000x700",
+        ]
+        var environment = ProcessInfo.processInfo.environment
+        for (key, value) in profile.environment where !value.isEmpty {
+            environment[key] = value
+        }
+        process.environment = environment
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        do {
+            try process.run()
+            return true
+        } catch {
+            return false
+        }
+    }
+
     static func open(_ url: String) {
         guard let target = URL(string: url) else { return }
         NSWorkspace.shared.open(target)

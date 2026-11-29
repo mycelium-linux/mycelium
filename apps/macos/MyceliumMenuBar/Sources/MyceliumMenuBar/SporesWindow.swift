@@ -95,7 +95,7 @@ private struct SporeRow: View {
             }
             Button("Reveal") { model.reveal(spore) }
                 .controlSize(.small)
-            Button(spore.openURL == nil ? "Open Home" : "Open") { model.open(spore) }
+            Button(spore.canOpen ? "Open" : "Open Home") { model.open(spore) }
                 .controlSize(.small)
                 .buttonStyle(.borderedProminent)
         }
