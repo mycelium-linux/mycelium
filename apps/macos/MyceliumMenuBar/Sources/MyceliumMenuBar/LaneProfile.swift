@@ -52,6 +52,20 @@ struct LaneProfile: Decodable {
     /// production icon keeps the original template treatment.
     var menuBarIconIsTemplate: Bool { lane == "production" }
 
+    /// Existing public Spore host used to launch packages that declare a
+    /// native surface. This is the app host already installed by the installer,
+    /// not a second runtime.
+    var canvasHost: String? {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        for candidate in [
+            home + "/Applications/fungOS.app/Contents/MacOS/canvas-winit",
+            "/Applications/fungOS.app/Contents/MacOS/canvas-winit",
+        ] where FileManager.default.isExecutableFile(atPath: candidate) {
+            return candidate
+        }
+        return nil
+    }
+
     var environment: [String: String] {
         [
             "MYCELIUM_HOME": myceliumHome,

@@ -223,3 +223,21 @@ template treatment.
 
 Clicking a running lane's Dock icon reopens the existing `Spores` window. It does
 not create a second window, a second runtime, or a new UI surface.
+
+### Canary Spore launches
+
+The lane Spores window keeps the same UI and uses the packages already
+installed in the lane's Spore root. It resolves three launch forms:
+
+- a declared `[http] hosts` entry: open the existing URL;
+- a `[module] path` with an existing module: launch the existing
+  `fungOS.app` Canvas host with `--vfs-root` and `--spores` set to that lane;
+- a declared static web surface: open the lane Loam listener
+  (`http://127.0.0.1:LOAM_PORT/`).
+
+No second app, runtime, or UI is introduced. The Canary lane's Loam daemon is
+started with `MYCELIUM_VFS_ROOT` pointing at the lane VFS, so the Files web
+surface can read the same isolated namespace the desktop apps use.
+
+Theseus remains a separate image-runtime concern; it is not installed by this
+Spore-launch bridge.
