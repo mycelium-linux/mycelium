@@ -1,0 +1,21 @@
+[package]
+name = "mycelium-workspace-lane"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Side-by-side signed stable/canary lanes for the Mycelium workspace launcher"
+
+[[bin]]
+name = "mycelium-workspace"
+path = "src/main.rs"
+
+[dependencies]
+mycelium-peer-protocol.workspace = true
+semver.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+ed25519-dalek.workspace = true
+rand_core.workspace = true
+tempfile.workspace = true

@@ -147,6 +147,25 @@ the same channel as the archive.
 member host that has never had an artifact seeded on it can still update. When no
 source is configured it behaves exactly as before.
 
+## Side-by-side workspace lanes
+
+A launcher can run stable and canary builds beside each other without touching
+the daemon's system binary or the stable install's state. The lane client uses
+the same signed `release-manifests.json` contract but keeps separate profiles,
+homes, caches, release generations, and `current`/`previous` pointers:
+
+```sh
+mycelium-workspace init --channel canary --base https://… --key <64-hex-key>
+mycelium-workspace update --channel canary --write
+mycelium-workspace test --channel canary
+mycelium-workspace rollback --channel canary --write
+```
+
+Stable is read-only unless explicitly opted in. Promotion additionally requires
+a passing canary test receipt and a stable-channel manifest, signed by the
+release owner, that names the same binary digest. See
+[workspace-release-lanes.md](workspace-release-lanes.md).
+
 ## Signing and notarization
 
 Release signing is Ed25519 under the fleet authority. Publishing a release
