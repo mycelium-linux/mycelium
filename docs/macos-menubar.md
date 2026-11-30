@@ -4,9 +4,13 @@ A Tailscale-shaped surface for the machine Mycelium is installed on: one menu
 bar item with live status, the two toggles worth having in a menu, a Spores
 window, and a door to the browser for everything else.
 
-It is a client, not a second daemon. Every value comes from the same
-`mycelium … --json` call a person would run, and every write is the same
-`--write` command. It holds no credentials and opens no privileged socket.
+It is a client, not a second daemon. Every value comes from a typed
+Rust/Soil/Loam snapshot shared with the CLI/MCP/web surfaces, and every action
+is a typed intent validated by that same Rust/Soil/Loam logic. Swift renders
+and forwards; it does not own sync policy. It holds no credentials and opens
+no privileged socket.
+
+See [Sync UI contract](sync-ui-contract.md) for the required boundary.
 
 ## What is in the panel
 
@@ -60,3 +64,15 @@ authority in the same list as `canvas-winit` and `iroh-tun`. Rendering status
 with a wasm Spore would still need a native host process to own the status
 item, so the smaller program is this bundle, with the Spore-browsing surface
 already living at `store.myc`/`home.myc`.
+
+
+## Headless domain boundary
+
+All sync/domain state, aggregation, policy, permissions, retries, persistence,
+action validation and typed status/commands live in Rust/Soil/Loam and are
+shared with CLI/MCP/web. Swift only decodes typed snapshots, forwards user
+intents, and handles native lifecycle/accessibility/OS affordances. The panel
+must not scan the filesystem for domain state, read credentials, or start a
+second daemon. The acceptance tests are defined in
+[`sync-ui-contract.md`](sync-ui-contract.md) and must run independently of the
+native shell where possible.
