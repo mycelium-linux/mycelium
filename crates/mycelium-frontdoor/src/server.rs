@@ -262,9 +262,12 @@ fn tls_config(
 
 /// The caller's certificate digest for this connection, if it presented one.
 ///
-/// A task-local rather than a request extension because `serve_connection` is
-/// driven inside this task: the identity is bound to the connection, and the
-/// handler that reads it runs in the same task.
+/// The TLS listener inserts a per-connection request extension carrying the
+/// verified leaf digest. The task-local remains as a fallback for callers that
+/// still run the service inside `serve_connection`.
+#[derive(Clone)]
+struct ClientIdentity(Option<String>);
+
 tokio::task_local! {
     static CLIENT_IDENTITY: Option<String>;
 }
@@ -283,7 +286,7 @@ async fn serve_tls(
             accepted = listener.accept() => {
                 let (stream, peer) = accepted?;
                 let acceptor = acceptor.clone();
-                let service = TowerToHyperService::new(app.clone());
+                let app = app.clone();
                 tokio::spawn(async move {
                     let tls = match tokio::time::timeout(Duration::from_secs(10), acceptor.accept(stream)).await {
                         Ok(Ok(tls)) => tls,
@@ -302,6 +305,17 @@ async fn serve_tls(
                         .peer_certificates()
                         .and_then(|chain| chain.first())
                         .map(mycelium_ingress::client_identity);
+                    let connection_identity = ClientIdentity(identity.clone());
+                    let app = app.clone().layer(axum::middleware::from_fn(
+                        move |mut request: axum::extract::Request, next: axum::middleware::Next| {
+                            let identity = connection_identity.clone();
+                            async move {
+                                request.extensions_mut().insert(identity);
+                                next.run(request).await
+                            }
+                        },
+                    ));
+                    let service = TowerToHyperService::new(app);
                     let io = TokioIo::new(tls);
                     let served = hyper_util::server::conn::auto::Builder::new(TokioExecutor::new());
                     // The identity belongs to this connection, not to a request
@@ -528,6 +542,22 @@ async fn proxy(State(state): State<FrontdoorState>, request: Request<Body>) -> R
         };
         route
     };
+    if route.require_client_cert {
+        let verified = request
+            .extensions()
+            .get::<ClientIdentity>()
+            .and_then(|identity| identity.0.clone())
+            .or_else(|| {
+                CLIENT_IDENTITY
+                    .try_with(|identity| identity.clone())
+                    .ok()
+                    .flatten()
+            });
+        if verified.is_none() {
+            return text(StatusCode::FORBIDDEN, "client certificate required");
+        }
+    }
+
     let targets = targets_for(&route, &state.services.read().unwrap());
     if targets.is_empty() {
         return error_page(
@@ -1081,6 +1111,7 @@ fn default_routes() -> Vec<Route> {
         remote_token_env: None,
         remote_token_file: None,
         priority: 0,
+        require_client_cert: false,
     }]
 }
 
@@ -1128,6 +1159,7 @@ mod tests {
             remote_token_env: None,
             remote_token_file: None,
             priority: 0,
+            require_client_cert: false,
         }
     }
 

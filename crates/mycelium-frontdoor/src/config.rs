@@ -27,6 +27,12 @@ pub struct Route {
     pub remote_token_file: Option<PathBuf>,
     #[serde(default)]
     pub priority: i32,
+    /// Require a verified Mycelium client certificate on this route.
+    ///
+    /// The TLS listener already strips inbound identity headers and records the
+    /// verified leaf digest. This gate fails closed with 403 when it is absent.
+    #[serde(default)]
+    pub require_client_cert: bool,
 }
 
 impl Route {

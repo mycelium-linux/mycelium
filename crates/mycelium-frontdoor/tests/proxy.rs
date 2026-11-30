@@ -489,3 +489,53 @@ esac
     let _ = fs::remove_dir_all(dir);
     Ok(())
 }
+
+#[tokio::test]
+async fn a_client_cert_route_fails_closed_without_a_verified_identity(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let upstream = TcpListener::bind("127.0.0.1:0").await?;
+    let upstream_addr = upstream.local_addr()?;
+    let upstream_handle = tokio::spawn(async move {
+        axum::serve(
+            upstream,
+            Router::new().route("/hello", get(|| async { "reachable" })),
+        )
+        .await
+        .expect("upstream serve should succeed");
+    });
+
+    let route_path = temp_path("client-cert");
+    fs::write(
+        &route_path,
+        format!(
+            r#"{{
+              "routes": [
+                {{
+                  "name": "docs",
+                  "hosts": ["docs.myc"],
+                  "upstream": "http://127.0.0.1:{}",
+                  "require_client_cert": true
+                }}
+              ]
+            }}"#,
+            upstream_addr.port()
+        ),
+    )?;
+
+    let (frontdoor_addr, frontdoor) = start_frontdoor(route_path.clone(), None).await?;
+    let client = Client::new();
+    assert!(wait_health(&frontdoor_addr, &client).await);
+
+    let denied = client
+        .get(format!("http://127.0.0.1:{}/hello", frontdoor_addr.port()))
+        .header("host", "docs.myc")
+        .send()
+        .await?;
+    assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+    assert_eq!(denied.text().await?, "client certificate required");
+
+    frontdoor.abort();
+    upstream_handle.abort();
+    let _ = fs::remove_file(route_path);
+    Ok(())
+}
