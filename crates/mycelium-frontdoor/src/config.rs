@@ -17,6 +17,11 @@ pub struct Route {
     /// Mycelium service kind used for remote candidates, e.g. `ai`.
     #[serde(default)]
     pub service_kind: Option<String>,
+    /// Preserve the caller's Host header when forwarding. Needed by a Spore
+    /// whose own HTTP surface enforces its declared `*.myc` host and cannot
+    /// accept the upstream authority. Opt-in per configured route.
+    #[serde(default)]
+    pub preserve_host: bool,
     /// Environment variable holding the bearer token for remote candidates.
     /// The caller's local token is never forwarded to a discovered peer.
     #[serde(default)]
@@ -363,6 +368,20 @@ mod tests {
             }"#,
         );
         assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn preserve_host_is_opt_in() {
+        let default = config(
+            r#"{"routes":[{"name":"ai","hosts":["ai.myc"],"upstream":"http://127.0.0.1:4000"}]}"#,
+        );
+        assert!(!default.routes[0].preserve_host);
+
+        let scribe = config(
+            r#"{"routes":[{"name":"scribe","hosts":["scribe.myc"],"upstream":"http://10.0.0.5:8088","preserve_host":true}]}"#,
+        );
+        assert!(scribe.routes[0].preserve_host);
+        assert!(scribe.validate().is_ok());
     }
 
     #[test]
