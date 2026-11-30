@@ -112,6 +112,7 @@ fn derive(configured: &[Route], index: &ServiceIndex) -> Vec<Route> {
             remote_token_env: None,
             remote_token_file: None,
             priority: 0,
+            require_client_cert: false,
         })
         .collect()
 }
@@ -164,6 +165,7 @@ mod tests {
             remote_token_env: None,
             remote_token_file: None,
             priority,
+            require_client_cert: false,
         }
     }
 
