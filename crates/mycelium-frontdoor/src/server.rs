@@ -165,6 +165,10 @@ pub async fn run_with_options(
         client: reqwest::Client::builder()
             .timeout(Duration::from_secs(300))
             .pool_max_idle_per_host(64)
+            // A reverse proxy relays a redirect; it does not follow it. Following
+            // here swallowed the OIDC 302 and its Set-Cookie/Location pair, which
+            // broke every upstream SSO handshake (TREK travel.myc).
+            .redirect(reqwest::redirect::Policy::none())
             .build()?,
         table: table.clone(),
         services,
