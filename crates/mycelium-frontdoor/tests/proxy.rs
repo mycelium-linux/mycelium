@@ -1,5 +1,6 @@
 use axum::body::Bytes;
 use axum::http::StatusCode;
+use axum::response::Redirect;
 use axum::routing::get;
 use axum::{Json, Router};
 use futures_util::StreamExt;
@@ -155,6 +156,69 @@ async fn routes_by_host_and_requires_auth() -> Result<(), Box<dyn std::error::Er
     frontdoor.abort();
     upstream_handle.abort();
     let _ = fs::remove_file(token_path);
+    let _ = fs::remove_file(route_path);
+    Ok(())
+}
+
+#[tokio::test]
+async fn relays_an_upstream_redirect_without_following_it() -> Result<(), Box<dyn std::error::Error>>
+{
+    let upstream = TcpListener::bind("127.0.0.1:0").await?;
+    let upstream_addr = upstream.local_addr()?;
+    let upstream_handle = tokio::spawn(async move {
+        axum::serve(
+            upstream,
+            Router::new().route(
+                "/api/auth/oidc/login",
+                get(|| async { Redirect::to("https://sso.fpl.dev/authorize?state=st") }),
+            ),
+        )
+        .await
+        .expect("upstream serve should succeed");
+    });
+
+    let route_path = temp_path("redirect");
+    fs::write(
+        &route_path,
+        format!(
+            r#"{{
+              "routes": [
+                {{
+                  "name": "trek",
+                  "hosts": ["travel.myc"],
+                  "upstream": "http://127.0.0.1:{}",
+                  "priority": 10
+                }}
+              ]
+            }}"#,
+            upstream_addr.port()
+        ),
+    )?;
+    let (frontdoor_addr, frontdoor) = start_frontdoor(route_path.clone(), None).await?;
+    let client = Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?;
+    assert!(wait_health(&frontdoor_addr, &client).await);
+
+    let response = client
+        .get(format!(
+            "http://127.0.0.1:{}/api/auth/oidc/login",
+            frontdoor_addr.port()
+        ))
+        .header("host", "travel.myc")
+        .send()
+        .await?;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        response
+            .headers()
+            .get("location")
+            .and_then(|v| v.to_str().ok()),
+        Some("https://sso.fpl.dev/authorize?state=st")
+    );
+
+    frontdoor.abort();
+    upstream_handle.abort();
     let _ = fs::remove_file(route_path);
     Ok(())
 }
