@@ -161,7 +161,8 @@ async fn routes_by_host_and_requires_auth() -> Result<(), Box<dyn std::error::Er
 }
 
 #[tokio::test]
-async fn relays_an_upstream_redirect_without_following_it() -> Result<(), Box<dyn std::error::Error>> {
+async fn relays_an_upstream_redirect_without_following_it() -> Result<(), Box<dyn std::error::Error>>
+{
     let upstream = TcpListener::bind("127.0.0.1:0").await?;
     let upstream_addr = upstream.local_addr()?;
     let upstream_handle = tokio::spawn(async move {
@@ -209,7 +210,10 @@ async fn relays_an_upstream_redirect_without_following_it() -> Result<(), Box<dy
         .await?;
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     assert_eq!(
-        response.headers().get("location").and_then(|v| v.to_str().ok()),
+        response
+            .headers()
+            .get("location")
+            .and_then(|v| v.to_str().ok()),
         Some("https://sso.fpl.dev/authorize?state=st")
     );
 
