@@ -203,6 +203,36 @@ packaging/macos/build-lane-apps.sh \
 the script still signs with Developer ID but says the app is un-notarized; that
 is not a Gatekeeper pass and must not be presented as one.
 
+
+### Shared device transport on a host whose production install owns the tunnel
+
+A lane still owns its home, cache, VFS, Spores, Loam endpoint and release feed.
+When the host's production install already owns the privileged iroh tunnel and
+the enrolled device identity, the lane panel must not invent a second, empty
+identity and must not report a fake green tunnel. `packaging/macos/build-lane-apps.sh`
+accepts explicit transport coordinates:
+
+```sh
+packaging/macos/build-lane-apps.sh \
+  --identity "Developer ID Application: …" \
+  --lane-root "$HOME/.mycelium-lanes" \
+  --transport-home "$HOME/.mycelium" \
+  --transport-bin "$HOME/.mycelium/bin/mycelium" \
+  --transport-socket "$HOME/.mycelium/myceliumd.sock"
+```
+
+The lane app reads `node status`, `fleet status` and `iroh-tun status` from that
+shared home/bin. It keeps `frontdoor`, `_self-check`, VFS, Spores, Loam and the
+release feed on the lane profile. The daemon and tunnel controls are read-only
+in this mode; the shared owner remains production. Green is only shown when the
+tunnel reports `publishing` from a fresh status, not merely `external: true`.
+
+`--install --login-item` writes one `RunAtLoad` LaunchAgent per lane
+(`dev.fpl.mycelium.alpha-menubar`, `dev.fpl.mycelium.canary-menubar`) next to the
+installed bundle. It does not bootstrap over a running instance; quit the old
+instance first, then bootstrap the agent (or log in again) so there is exactly
+one tray per lane.
+
 ### Dock and menu-bar identity
 
 Lane bundles are regular Dock applications while keeping their

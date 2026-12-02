@@ -86,7 +86,13 @@ struct StatusPanel: View {
                 icon: "point.3.connected.trianglepath.dotted",
                 label: "Overlay",
                 value: model.tunnelOverlay,
-                valueColor: model.tunnelRunning ? .primary : .secondary
+                valueColor: model.tunnelPublishing ? .primary : .secondary
+            )
+            stateRow(
+                icon: "bolt.horizontal",
+                label: "Tunnel",
+                value: model.tunnelDetail,
+                valueColor: model.tunnelPublishing ? .green : .secondary
             )
             stateRow(
                 icon: "person.2",
@@ -110,15 +116,23 @@ struct StatusPanel: View {
                     )
                 )
             }
-            toggleRow(
-                icon: "power",
-                label: model.daemonRunning ? "Daemon running" : "Daemon stopped",
-                isOn: Binding(
-                    get: { model.daemonRunning },
-                    set: { _ in model.toggleDaemon() }
+            if model.canControlDaemon {
+                toggleRow(
+                    icon: "power",
+                    label: model.daemonRunning ? "Daemon running" : "Daemon stopped",
+                    isOn: Binding(
+                        get: { model.daemonRunning },
+                        set: { _ in model.toggleDaemon() }
+                    )
                 )
-            )
-            if model.tunnelEnabled {
+            } else {
+                stateRow(
+                    icon: "power",
+                    label: "Daemon (shared device)",
+                    value: model.daemonRunning ? "running" : "stopped"
+                )
+            }
+            if model.tunnelEnabled, model.canRestartTunnel {
                 HStack(spacing: 8) {
                     Image(systemName: "bolt.horizontal")
                         .frame(width: 14)
