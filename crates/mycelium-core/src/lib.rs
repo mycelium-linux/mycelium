@@ -24,6 +24,7 @@ pub mod exec;
 pub mod inspection;
 pub mod inventory;
 pub mod naming;
+pub mod presence;
 pub mod primitives;
 pub mod reconcile;
 pub mod spec;
