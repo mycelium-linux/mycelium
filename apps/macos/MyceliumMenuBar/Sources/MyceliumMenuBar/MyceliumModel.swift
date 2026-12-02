@@ -61,6 +61,7 @@ final class MyceliumModel: ObservableObject {
     @Published var tunnelRunning = false
     @Published var tunnelPublishing = false
     @Published var tunnelOverlay = "—"
+    @Published var tunnelDetail = ""
     @Published var frontdoorRunning = false
     @Published var frontdoorDetail = ""
     @Published var syncEnabled = false
@@ -109,17 +110,32 @@ final class MyceliumModel: ObservableObject {
     var statusColor: Color {
         if !daemonRunning { return .secondary }
         if !tunnelEnabled { return .orange }
-        return tunnelRunning ? .green : .yellow
+        // "running" for an external tunnel only means the owner is configured.
+        // Green requires the child's fresh, published evidence; a stopped or
+        // stale owner is yellow until it publishes.
+        if tunnelRunning && tunnelPublishing { return .green }
+        return .yellow
     }
+
+    var usesSharedTransport: Bool { LaneProfile.current.usesSharedTransport }
+    var canControlDaemon: Bool { !usesSharedTransport }
+    var canRestartTunnel: Bool { !usesSharedTransport }
 
     func refresh() {
         if refreshing { return }
         refreshing = true
         Task {
             defer { refreshing = false }
-            async let node = MyceliumCLI.run(["node", "status", "--json"])
-            async let fleet = MyceliumCLI.run(["fleet", "status", "--json"])
-            async let tunnel = MyceliumCLI.run(["iroh-tun", "status", "--json"])
+            let shared = LaneProfile.current.usesSharedTransport
+            async let node = shared
+                ? MyceliumCLI.runShared(["node", "status", "--json"])
+                : MyceliumCLI.run(["node", "status", "--json"])
+            async let fleet = shared
+                ? MyceliumCLI.runShared(["fleet", "status", "--json"])
+                : MyceliumCLI.run(["fleet", "status", "--json"])
+            async let tunnel = shared
+                ? MyceliumCLI.runShared(["iroh-tun", "status", "--json"])
+                : MyceliumCLI.run(["iroh-tun", "status", "--json"])
             async let front = MyceliumCLI.run(["frontdoor", "status", "--json"])
             async let selfCheck = MyceliumCLI.run(["_self-check"])
 
@@ -184,6 +200,7 @@ final class MyceliumModel: ObservableObject {
             tunnelRunning = false
             tunnelPublishing = false
             tunnelOverlay = "not configured"
+            tunnelDetail = result.stderr.isEmpty ? "not configured" : result.stderr
             return
         }
         tunnelEnabled = value["enabled"] as? Bool ?? false
@@ -195,7 +212,14 @@ final class MyceliumModel: ObservableObject {
             tunnelOverlay = tunnelEnabled ? "no overlay" : "not configured"
         }
         if let error = value["config_error"] as? String, !error.isEmpty {
-            tunnelOverlay = error
+            tunnelDetail = error
+        } else if tunnelPublishing {
+            tunnelDetail = "publishing"
+        } else if tunnelEnabled {
+            let error = (value["last_error"] as? String) ?? ""
+            tunnelDetail = error.isEmpty ? "configured, not publishing" : error
+        } else {
+            tunnelDetail = "not configured"
         }
     }
 
@@ -237,6 +261,7 @@ final class MyceliumModel: ObservableObject {
     // MARK: - Writes
 
     func toggleDaemon() {
+        guard canControlDaemon else { return }
         perform(busyLabel: daemonRunning ? "Stopping daemon…" : "Starting daemon…") {
             if self.daemonRunning {
                 _ = await MyceliumCLI.run(["daemon", "stop"])
@@ -247,6 +272,7 @@ final class MyceliumModel: ObservableObject {
     }
 
     func restartTunnel() {
+        guard canRestartTunnel else { return }
         perform(busyLabel: "Restarting tunnel…") {
             _ = await MyceliumCLI.run(["iroh-tun", "restart", "--write"])
         }

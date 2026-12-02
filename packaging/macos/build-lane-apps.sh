@@ -17,7 +17,11 @@ OUT=$ROOT/dist/macos/lanes
 LANE_ROOT="$HOME/Library/Application Support/Mycelium/WorkspaceLanes"
 IDENTITY=
 NOTARY_PROFILE=
+TRANSPORT_HOME=
+TRANSPORT_BIN=
+TRANSPORT_SOCKET=
 INSTALL=0
+LOGIN_ITEM=0
 NO_SIGN=0
 
 say() { printf '==> %s\n' "$*"; }
@@ -33,8 +37,12 @@ while [ $# -gt 0 ]; do
         --identity) [ $# -ge 2 ] || die "--identity needs a value"; IDENTITY=$2; shift 2 ;;
         --notarize) [ $# -ge 2 ] || die "--notarize needs a keychain profile"; NOTARY_PROFILE=$2; shift 2 ;;
         --lane-root) [ $# -ge 2 ] || die "--lane-root needs a directory"; LANE_ROOT=$2; shift 2 ;;
+        --transport-home) [ $# -ge 2 ] || die "--transport-home needs a directory"; TRANSPORT_HOME=$2; shift 2 ;;
+        --transport-bin) [ $# -ge 2 ] || die "--transport-bin needs an executable"; TRANSPORT_BIN=$2; shift 2 ;;
+        --transport-socket) [ $# -ge 2 ] || die "--transport-socket needs a path"; TRANSPORT_SOCKET=$2; shift 2 ;;
         --out) [ $# -ge 2 ] || die "--out needs a directory"; OUT=$2; shift 2 ;;
         --install) INSTALL=1; shift ;;
+        --login-item) LOGIN_ITEM=1; shift ;;
         --no-sign) NO_SIGN=1; shift ;;
         -h|--help) usage; exit 0 ;;
         *) die "unknown option: $1" ;;
@@ -108,6 +116,9 @@ build_lane() { # profile app-name bundle-id feed-channel feed-name loam-port
   "keychainService": "$bundle_id",
   "updateFeed": "$lane_root/updates",
   "updateChannel": "$feed_channel",
+  "transportBin": "$TRANSPORT_BIN",
+  "transportHome": "$TRANSPORT_HOME",
+  "transportSocket": "$TRANSPORT_SOCKET",
   "filesURL": "http://127.0.0.1:$loam_port/drive.html?desktop=personal",
   "docsURL": "http://127.0.0.1:48903/"
 }
@@ -135,6 +146,26 @@ JSON
         rm -rf "$HOME/Applications/$app_name.app"
         ditto "$bundle" "$HOME/Applications/$app_name.app"
         note "installed $HOME/Applications/$app_name.app"
+        if [ "$LOGIN_ITEM" = 1 ]; then
+            local installed="$HOME/Applications/$app_name.app/Contents/MacOS/Mycelium"
+            local plist="$HOME/Library/LaunchAgents/$bundle_id-menubar.plist"
+            mkdir -p "$HOME/Library/LaunchAgents"
+            cat >"$plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key><string>$bundle_id-menubar</string>
+    <key>ProgramArguments</key>
+    <array><string>$installed</string></array>
+    <key>RunAtLoad</key><true/>
+    <key>KeepAlive</key><false/>
+    <key>ProcessType</key><string>Interactive</string>
+</dict>
+</plist>
+PLIST
+            note "login item $plist (starts at next login; bootstrap only after quitting an existing instance)"
+        fi
     fi
 }
 

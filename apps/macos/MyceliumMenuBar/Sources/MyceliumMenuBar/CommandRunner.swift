@@ -49,21 +49,44 @@ enum MyceliumCLI {
         guard let binary = binary() else {
             return CommandResult(status: 127, stdout: "", stderr: "mycelium is not installed")
         }
-        return await run(binary: binary, arguments, timeout: timeout)
+        // A lane app is not a window onto the production install. Give the
+        // child the lane's home, socket, cache, VFS, Loam endpoint and
+        // Keychain namespace explicitly; never rely on inherited defaults.
+        var environment = ProcessInfo.processInfo.environment
+        for (key, value) in LaneProfile.current.environment where !value.isEmpty {
+            environment[key] = value
+        }
+        return await run(binary: binary, arguments, timeout: timeout, environment: environment)
     }
 
-    static func run(binary: String, _ arguments: [String], timeout: TimeInterval = 8) async -> CommandResult {
+    /// Read the enrolled device transport for a lane app. The lane still owns
+    /// its release feed, VFS, Spores and Loam; only node/fleet/overlay reads
+    /// cross into the production home.
+    static func runShared(_ arguments: [String], timeout: TimeInterval = 8) async -> CommandResult {
+        var environment = ProcessInfo.processInfo.environment
+        for (key, value) in LaneProfile.current.transportEnvironment where !value.isEmpty {
+            environment[key] = value
+        }
+        guard let binary = sharedBinary() else {
+            return CommandResult(status: 127, stdout: "", stderr: "shared mycelium transport is not installed")
+        }
+        return await run(binary: binary, arguments, timeout: timeout, environment: environment)
+    }
+
+    static func sharedBinary() -> String? {
+        if let override = LaneProfile.current.transportBin,
+           !override.isEmpty,
+           FileManager.default.isExecutableFile(atPath: override) {
+            return override
+        }
+        return binary()
+    }
+
+    private static func run(binary: String, _ arguments: [String], timeout: TimeInterval, environment: [String: String]) async -> CommandResult {
         await withCheckedContinuation { continuation in
             let process = Process()
             process.executableURL = URL(fileURLWithPath: binary)
             process.arguments = arguments
-            // A lane app is not a window onto the production install. Give the
-            // child the lane's home, socket, cache, VFS, Loam endpoint and
-            // Keychain namespace explicitly; never rely on inherited defaults.
-            var environment = ProcessInfo.processInfo.environment
-            for (key, value) in LaneProfile.current.environment where !value.isEmpty {
-                environment[key] = value
-            }
             process.environment = environment
 
             let out = Pipe()

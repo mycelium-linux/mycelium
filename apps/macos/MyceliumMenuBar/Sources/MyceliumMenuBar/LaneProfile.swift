@@ -23,6 +23,14 @@ struct LaneProfile: Decodable {
     let keychainService: String
     let updateFeed: String
     let updateChannel: String
+    /// The enrolled device transport this lane reports through. Lanes keep
+    /// their own home, cache, VFS, Spores and release feed, but a lane app on a
+    /// host whose production install owns the privileged tunnel must show the
+    /// device's real overlay and peers rather than a second, empty identity.
+    /// Empty means the lane owns its own transport (the isolated testbed case).
+    let transportBin: String?
+    let transportHome: String?
+    let transportSocket: String?
     /// Optional lane web apps. Files uses its Drive route; Docs uses the
     /// separately running docs-serve slice until it becomes a Loam surface.
     let filesURL: String?
@@ -82,6 +90,24 @@ struct LaneProfile: Decodable {
         return nil
     }
 
+    var usesSharedTransport: Bool {
+        !(transportHome ?? "").isEmpty
+    }
+
+    /// Environment for the shared device transport reads. It deliberately does
+    /// not carry lane VFS/Spores/Loam/Keychain variables: those would make the
+    /// production daemon resolve a lane's private state.
+    var transportEnvironment: [String: String] {
+        guard let home = transportHome, !home.isEmpty else { return [:] }
+        let socket = (transportSocket?.isEmpty == false)
+            ? transportSocket!
+            : home + "/myceliumd.sock"
+        return [
+            "MYCELIUM_HOME": home,
+            "MYCELIUM_SOCKET": socket,
+        ]
+    }
+
     var environment: [String: String] {
         [
             "MYCELIUM_HOME": myceliumHome,
@@ -127,6 +153,9 @@ struct LaneProfile: Decodable {
             keychainService: "dev.fpl.mycelium",
             updateFeed: "",
             updateChannel: "stable",
+            transportBin: nil,
+            transportHome: nil,
+            transportSocket: nil,
             filesURL: nil,
             docsURL: nil
         )
