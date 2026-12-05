@@ -33,6 +33,9 @@ const USAGE_PERSIST_SECS: u64 = 15;
 #[derive(Clone)]
 pub(crate) struct FrontdoorState {
     pub(crate) client: reqwest::Client,
+    /// Client for routes that explicitly name a SOCKS5 service proxy. It is
+    /// used only for remote upstreams; loopback routes stay on `client`.
+    pub(crate) service_client: Option<reqwest::Client>,
     pub(crate) table: Arc<std::sync::RwLock<RouteTable>>,
     pub(crate) services: Arc<std::sync::RwLock<ServiceIndex>>,
     pub(crate) usage: Arc<UsageStore>,
@@ -63,6 +66,22 @@ struct RelayMeter {
     model: Option<String>,
     metering: Metering,
     started: Instant,
+}
+
+fn upstream_client(
+    service_proxy: Option<&str>,
+) -> Result<reqwest::Client, Box<dyn std::error::Error + Send + Sync>> {
+    let mut builder = reqwest::Client::builder()
+        .timeout(Duration::from_secs(300))
+        .pool_max_idle_per_host(64)
+        // A reverse proxy relays a redirect; it does not follow it. Following
+        // here swallowed the OIDC 302 and its Set-Cookie/Location pair, which
+        // broke every upstream SSO handshake (TREK travel.myc).
+        .redirect(reqwest::redirect::Policy::none());
+    if let Some(proxy) = service_proxy {
+        builder = builder.proxy(reqwest::Proxy::all(proxy)?);
+    }
+    Ok(builder.build()?)
 }
 
 pub async fn run(
@@ -161,15 +180,15 @@ pub async fn run_with_options(
     let dashboard_hosts = Arc::new(std::sync::RwLock::new(crate::dashboard::normalized_hosts(
         &config.dashboard.hosts,
     )));
+    let service_proxy = config
+        .routes
+        .iter()
+        .find_map(|route| route.service_proxy.as_deref());
     let state = FrontdoorState {
-        client: reqwest::Client::builder()
-            .timeout(Duration::from_secs(300))
-            .pool_max_idle_per_host(64)
-            // A reverse proxy relays a redirect; it does not follow it. Following
-            // here swallowed the OIDC 302 and its Set-Cookie/Location pair, which
-            // broke every upstream SSO handshake (TREK travel.myc).
-            .redirect(reqwest::redirect::Policy::none())
-            .build()?,
+        client: upstream_client(None)?,
+        service_client: service_proxy
+            .map(|proxy| upstream_client(Some(proxy)))
+            .transpose()?,
         table: table.clone(),
         services,
         usage: usage.clone(),
@@ -604,7 +623,12 @@ async fn proxy(State(state): State<FrontdoorState>, request: Request<Body>) -> R
                 payload = Bytes::from(rewritten);
             }
         }
-        let mut forwarded = state.client.request(method.clone(), url);
+        let client = if target.remote && route.service_proxy.is_some() {
+            state.service_client.as_ref().unwrap_or(&state.client)
+        } else {
+            &state.client
+        };
+        let mut forwarded = client.request(method.clone(), url);
         for (name, value) in &headers {
             // Authorization is decided per target: a credential minted for the
             // local frontdoor must not be replayed to an unknown peer.
@@ -1112,6 +1136,7 @@ fn default_routes() -> Vec<Route> {
         hosts: vec!["*".into()],
         upstreams: vec!["http://127.0.0.1:4000".into()],
         service_kind: None,
+        service_proxy: None,
         remote_token_env: None,
         remote_token_file: None,
         priority: 0,
@@ -1160,6 +1185,7 @@ mod tests {
             hosts: vec!["ai.myc".into()],
             upstreams: upstreams.iter().map(|url| (*url).into()).collect(),
             service_kind: kind.map(str::to_owned),
+            service_proxy: None,
             remote_token_env: None,
             remote_token_file: None,
             priority: 0,

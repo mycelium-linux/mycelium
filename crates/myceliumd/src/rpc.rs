@@ -3333,6 +3333,7 @@ fn claim_daemon_lock(home: &std::path::Path) -> std::io::Result<std::fs::File> {
 #[cfg(feature = "iroh-sync")]
 struct MeshTargetResolver {
     mesh: Arc<crate::peer::Mesh>,
+    service_port: u16,
 }
 
 #[cfg(feature = "iroh-sync")]
@@ -3379,7 +3380,11 @@ impl crate::proxy::TargetResolver for MeshTargetResolver {
             };
             let mut peer = iroh::EndpointAddr::new(endpoint_id);
             for address in &hint.direct_addresses {
-                peer = peer.with_ip_addr(*address);
+                // The hint is the sync endpoint's address; the service endpoint
+                // is the same peer on a stable, separate UDP port. Reusing the
+                // sync port would dial the sync ALPN and hang.
+                peer =
+                    peer.with_ip_addr(std::net::SocketAddr::new(address.ip(), self.service_port));
             }
             for relay in &hint.relay_urls {
                 if let Ok(url) = relay.parse() {
@@ -3456,6 +3461,7 @@ pub async fn serve() -> std::io::Result<()> {
         Ok(config) if config.enabled => {
             let resolver = Arc::new(MeshTargetResolver {
                 mesh: daemon.mesh.clone(),
+                service_port: config.port.unwrap_or(crate::proxy::DEFAULT_SERVICE_PORT),
             });
             if let Err(error) = crate::proxy::start(crate::home_dir(), config, resolver).await {
                 eprintln!("myceliumd: service proxy not started: {error}");
