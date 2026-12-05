@@ -185,7 +185,8 @@ need_root() {
     if [ "$(id -u)" -eq 0 ]; then return 0; fi
     if [ "$DRY_RUN" = 1 ]; then note "would request sudo to $1"; return 0; fi
     say "Root is required to $1"
-    "$SUDO" -v || die "sudo was not granted; privileged setup was not started"
+    # Non-interactive sudo (NOPASSWD) counts as pre-authorization; otherwise ask once.
+    "$SUDO" -n true 2>/dev/null || "$SUDO" -v || die "sudo was not granted; privileged setup was not started"
 }
 
 have_tty() {
@@ -1575,6 +1576,7 @@ resume_updater() {
 }
 
 main() {
+    load_optouts
     parse_args "$@"
     if [ -n "$RELEASE_VERSION" ]; then
         [ -z "$BIN_SRC" ] || die "--release and --bin-dir are mutually exclusive"
@@ -1595,17 +1597,23 @@ main() {
             [ "$value" = ask ] && die "no terminal for prompts; pass --yes or set --vpn/--no-vpn, --vfs/--no-vfs, --soil/--no-soil, --bob/--no-bob, --operator/--no-operator, --geode/--no-geode, and --enroll/--no-enroll"
         done
     fi
-    load_optouts
     preflight
     say "Mycelium installer"
     note "home: $MYCELIUM_HOME"
     note "binaries: $BIN_DIR and $LOCAL_BIN"
     choose VPN yes "Install the IPv6 iroh-tun VPN? (needs sudo)"
     if [ "$VPN" = yes ]; then
-        if [ "$(id -u)" -ne 0 ] && [ "$DRY_RUN" = 0 ] && ! have_tty; then
-            warn "VPN selected but no terminal is available for sudo; use --no-vpn or pre-authorize sudo"
+        if [ "$(id -u)" -ne 0 ] && [ "$DRY_RUN" = 0 ] && ! have_tty ]; then
+            if "$SUDO" -n true 2>/dev/null; then
+                need_root "install the root-owned iroh-tun service"
+            else
+                warn "VPN skipped: no terminal for sudo and sudo is not pre-authorized"
+                note "finish later with: sudo env MYCELIUM_HOME=$MYCELIUM_HOME $LOCAL_BIN/mycelium iroh-tun install"
+                VPN=no
+            fi
+        else
+            need_root "install the root-owned iroh-tun service"
         fi
-        need_root "install the root-owned iroh-tun service"
     fi
     choose VFS yes "Install the content VFS (fungos-vfs + FUSE/LaunchAgent)?"
     choose SOIL yes "Install Soil and fungOS.app?"

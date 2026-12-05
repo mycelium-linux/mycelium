@@ -1,0 +1,17 @@
+{
+  "kind": "consent.decision.v1",
+  "request_id": "c0ffee00-0000-4000-8000-000000000001",
+  "nonce": "REPLACE_WITH_32_BYTE_HEX_NONCE",
+  "decision": "approved",
+  "approver": {
+    "principal": "oidc:https://identity.example#avery",
+    "device": "REPLACE_WITH_APPROVER_DEVICE_NODE_ID"
+  },
+  "step_up": {
+    "method": "webauthn",
+    "user_verification": "required",
+    "credential_id": "REPLACE_WITH_CREDENTIAL_ID"
+  },
+  "decided_at": 1796550020,
+  "reason": "one frame for the parts list"
+}

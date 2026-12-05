@@ -54,6 +54,17 @@ with a reason and an expiry:
   network mutation, service removal);
 - sensitive device control (radio pairing, locks, actuators, recording).
 
+Consent is **routable**: the approval is made on any eligible trusted device
+belonging to the authorizing principal, not on the host asking for the
+capability. The request is carried as a Unibus envelope to devices holding a
+`consent.approve` grant; step-up uses WebAuthn/passkey with user verification,
+TOTP as a policy-gated fallback, and a device PIN only as local authenticator
+unlock. Approvals bind requester, resource, action, scope, audience, expiry and
+a single-use nonce; agents cannot self-approve, and credentials are never
+forwarded. See [consent-routing.md](consent-routing.md) for the envelope,
+binding fields, replay protection, denial/timeout/offline paths, recovery and
+the acceptance cases.
+
 Consent rules:
 
 1. Scope is the smallest thing that satisfies the request (one capture session,
@@ -114,3 +125,11 @@ first-class **consent** verb does not exist yet: today the closest representatio
 is a short-lived scoped grant. Adding `mycelium consent request|grant|revoke`
 (no new store; a bounded, expiring grant plus an audit line) is tracked as a
 Marble, as is the end-to-end test of this matrix on a stock OS.
+
+Step-up and trust boundaries reuse existing machinery and have one named gap:
+Geode provides TOTP (`geode-otp`) and a software-key passkey connector, but its
+own docs mark **relying-party passkey verification** a non-goal — that belongs to
+the verifier (`fpl-auth`). A consent decision that claims WebAuthn+UV is therefore
+only valid when that verifier confirms it; until it is wired, TOTP or a
+device-bound local unlock is the available path, and the gap is tracked as a
+Marble rather than papered over.

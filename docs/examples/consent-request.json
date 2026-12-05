@@ -1,0 +1,17 @@
+{
+  "kind": "consent.request.v1",
+  "request_id": "c0ffee00-0000-4000-8000-000000000001",
+  "requester": {
+    "principal": "oidc:https://identity.example#avery",
+    "device": "REPLACE_WITH_DEVICE_NODE_ID",
+    "agent": "muse-sandbox/process-4711"
+  },
+  "audience": "fleet:home-2026",
+  "resource": "soil:surface",
+  "action": "capture.once",
+  "scope": { "duration_seconds": 600, "frames": 1, "reason_class": "camera" },
+  "nonce": "REPLACE_WITH_32_BYTE_HEX_NONCE",
+  "issued_at": 1796550000,
+  "expires_at": 1796550300,
+  "reason": "Read the whiteboard in the workshop for the parts list"
+}
