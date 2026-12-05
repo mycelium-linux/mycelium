@@ -22,6 +22,7 @@ mod clock;
 mod error;
 mod lease;
 mod reference;
+mod replica;
 mod secret;
 mod store;
 
@@ -34,5 +35,6 @@ pub use clock::{Clock, ManualClock, SharedClock, SystemClock};
 pub use error::GeodeError;
 pub use lease::Lease;
 pub use reference::GeodeRef;
+pub use replica::{RecipientKey, ReplicaEnvelope, ReplicaProfile};
 pub use secret::{CredentialKind, Purpose, SecretBytes, SecretMeta};
 pub use store::{NewCredential, Store, MAX_LEASE, MIN_LEASE};
