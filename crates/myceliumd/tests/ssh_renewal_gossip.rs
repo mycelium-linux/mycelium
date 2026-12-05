@@ -89,6 +89,7 @@ fn expired_client_renews_through_relay_without_issuer_connection() {
             ssh_public_keys: vec![subject.public_key().to_openssh().unwrap()],
             oidc_audiences: vec![],
             oidc_ssh_key_exchange: false,
+            resource_roles: Default::default(),
             not_before: at - 30,
             not_after: at + 3600,
         },

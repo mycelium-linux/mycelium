@@ -432,6 +432,7 @@ mod tests {
                 ssh_public_keys: vec![request.public_key.clone()],
                 oidc_audiences: vec![],
                 oidc_ssh_key_exchange: false,
+                resource_roles: Default::default(),
                 not_before: 50,
                 not_after: 200,
             },

@@ -638,6 +638,12 @@ pub enum AccessStatement {
         oidc_audiences: Vec<String>,
         #[serde(default, skip_serializing_if = "is_false")]
         oidc_ssh_key_exchange: bool,
+        /// Canonical resource -> role selectors. Absence denies; an exact
+        /// selector matches one resource, while a trailing `/` is an explicit
+        /// bounded subtree grant. There is no wildcard or implicit transitive
+        /// grant from scopes.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        resource_roles: BTreeMap<String, String>,
         not_before: u64,
         not_after: u64,
     },
@@ -667,6 +673,69 @@ impl AccessStatement {
         }
     }
 
+    /// Evaluate this statement for one canonical resource at a supplied time.
+    ///
+    /// Exact resource IDs match one resource. A selector ending in `/` is an
+    /// explicit bounded subtree grant. Absence, expiry, and malformed resource
+    /// input all deny; scopes do not imply resource access.
+    pub fn resource_decision(&self, resource: &str, at: u64) -> ResourceDecision {
+        let Self::Grant {
+            resource_roles,
+            not_before,
+            not_after,
+            ..
+        } = self
+        else {
+            return ResourceDecision {
+                allowed: false,
+                role: None,
+                source: None,
+                reason: "not-a-grant".into(),
+            };
+        };
+        if resource.is_empty() {
+            return ResourceDecision {
+                allowed: false,
+                role: None,
+                source: None,
+                reason: "invalid-resource".into(),
+            };
+        }
+        if at < *not_before || at >= *not_after {
+            return ResourceDecision {
+                allowed: false,
+                role: None,
+                source: None,
+                reason: "grant-expired".into(),
+            };
+        }
+        let mut best: Option<(&String, &String)> = None;
+        for (selector, role) in resource_roles {
+            let matches = if selector.ends_with('/') {
+                resource.starts_with(selector)
+            } else {
+                resource == selector
+            };
+            if matches && best.is_none_or(|(current, _)| selector.len() > current.len()) {
+                best = Some((selector, role));
+            }
+        }
+        match best {
+            Some((selector, role)) => ResourceDecision {
+                allowed: true,
+                role: Some(role.clone()),
+                source: Some(selector.clone()),
+                reason: "resource-grant".into(),
+            },
+            None => ResourceDecision {
+                allowed: false,
+                role: None,
+                source: None,
+                reason: "no-matching-resource-grant".into(),
+            },
+        }
+    }
+
     pub fn revokes(&self, grant: &AccessStatement) -> bool {
         let Self::Revoke {
             grant_id,
@@ -692,6 +761,17 @@ impl AccessStatement {
                 .is_none_or(|value| value == candidate_principal)
             && serial.is_none_or(|value| value == *candidate_serial)
     }
+}
+
+/// The result of evaluating one canonical resource against one grant.
+///
+/// A caller gets an explicit explanation, not a silently missing capability.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResourceDecision {
+    pub allowed: bool,
+    pub role: Option<String>,
+    pub source: Option<String>,
+    pub reason: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1529,6 +1609,7 @@ mod tests {
                 ssh_public_keys: vec!["ssh-ed25519 AAAA".into()],
                 oidc_audiences: vec![],
                 oidc_ssh_key_exchange: false,
+                resource_roles: BTreeMap::new(),
                 not_before: 10,
                 not_after: 20,
             },
@@ -1545,6 +1626,74 @@ mod tests {
     }
 
     #[test]
+    fn resource_grants_are_explicit_bounded_and_default_deny() {
+        let grant = AccessStatement::Grant {
+            grant_id: "sharing".into(),
+            principal: "oidc:https://sso.fpl.dev#avery".into(),
+            serial: 1,
+            roles: vec!["operator".into()],
+            scopes: vec!["site:fpl".into()],
+            unix_users: vec![],
+            unix_ids: BTreeMap::new(),
+            ssh_public_keys: vec![],
+            oidc_audiences: vec![],
+            oidc_ssh_key_exchange: false,
+            resource_roles: BTreeMap::from([
+                ("vfs:desktop/fpl".into(), "viewer".into()),
+                ("vfs:desktop/fpl/projects/".into(), "editor".into()),
+                ("records:fpl/crm".into(), "commenter".into()),
+            ]),
+            not_before: 10,
+            not_after: 20,
+        };
+        assert_eq!(
+            grant
+                .resource_decision("vfs:desktop/fpl", 15)
+                .role
+                .as_deref(),
+            Some("viewer")
+        );
+        assert_eq!(
+            grant
+                .resource_decision("vfs:desktop/fpl/projects/operator", 15)
+                .role
+                .as_deref(),
+            Some("editor")
+        );
+        assert_eq!(
+            grant
+                .resource_decision("vfs:desktop/fpl/projects/operator", 15)
+                .source
+                .as_deref(),
+            Some("vfs:desktop/fpl/projects/")
+        );
+        assert!(
+            !grant
+                .resource_decision("vfs:desktop/fpl/projects-other", 15)
+                .allowed
+        );
+        assert!(!grant.resource_decision("vfs:desktop/other", 15).allowed);
+        assert!(!grant.resource_decision("site:fpl", 15).allowed);
+        assert_eq!(
+            grant.resource_decision("records:fpl/crm", 20).reason,
+            "grant-expired"
+        );
+        assert_eq!(grant.resource_decision("", 15).reason, "invalid-resource");
+    }
+
+    #[test]
+    fn legacy_grant_without_resource_roles_denies_resources() {
+        let legacy: AccessStatement = serde_json::from_str(
+            r#"{"kind":"grant","grant_id":"legacy","principal":"avery","serial":1,
+                "unix_users":["avery"],"not_before":1,"not_after":2}"#,
+        )
+        .unwrap();
+        let decision = legacy.resource_decision("vfs:desktop/fpl", 1);
+        assert!(!decision.allowed);
+        assert_eq!(decision.reason, "no-matching-resource-grant");
+    }
+
+    #[test]
     fn access_revocation_matches_all_supplied_selectors() {
         let grant = AccessStatement::Grant {
             grant_id: "avery-laptop".into(),
@@ -1557,6 +1706,7 @@ mod tests {
             ssh_public_keys: vec![],
             oidc_audiences: vec![],
             oidc_ssh_key_exchange: false,
+            resource_roles: BTreeMap::new(),
             not_before: 10,
             not_after: 20,
         };
@@ -1609,6 +1759,7 @@ mod tests {
                 ssh_public_keys: vec![],
                 oidc_audiences: vec![],
                 oidc_ssh_key_exchange: false,
+                resource_roles: BTreeMap::new(),
                 not_before: 1,
                 not_after: 2,
             },

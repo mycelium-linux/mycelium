@@ -2317,6 +2317,27 @@ fn validate_release_label(name: &str, value: &str) -> Result<(), AnyError> {
     Ok(())
 }
 
+fn validate_resource_selector(value: &str) -> Result<(), AnyError> {
+    let Some((kind, body)) = value.split_once(':') else {
+        return Err("resource must be one of vfs:, records:, spore:, site:".into());
+    };
+    if !matches!(kind, "vfs" | "records" | "spore" | "site") || body.is_empty() {
+        return Err("resource must be one of vfs:, records:, spore:, site: with a body".into());
+    }
+    if value.len() > 512
+        || value.contains("//")
+        || value
+            .split(['/', ':'])
+            .any(|part| part == ".." || part == ".")
+        || !value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"._+:-/".contains(&byte))
+    {
+        return Err("resource contains an unsafe or non-canonical selector".into());
+    }
+    Ok(())
+}
+
 fn validate_access_identity(name: &str, value: &str) -> Result<(), AnyError> {
     // Principals are opaque identity-provider identifiers, not local labels.
     // In particular, the OIDC adapter emits `oidc:<issuer>#<subject>` values.
@@ -2352,6 +2373,7 @@ fn validate_access_statement(statement: &AccessStatement) -> Result<(), AnyError
             unix_ids,
             ssh_public_keys,
             oidc_audiences,
+            resource_roles,
             not_before,
             not_after,
             ..
@@ -2403,6 +2425,10 @@ fn validate_access_statement(statement: &AccessStatement) -> Result<(), AnyError
             }
             for value in oidc_audiences {
                 validate_access_identity("oidc_audience", value)?;
+            }
+            for (resource, role) in resource_roles {
+                validate_resource_selector(resource)?;
+                validate_access_selector("resource_role", role)?;
             }
             if ssh_public_keys.len() > 32
                 || ssh_public_keys.iter().any(|key| {
@@ -3486,6 +3512,7 @@ mod tests {
             ssh_public_keys: vec![],
             oidc_audiences: vec!["mycelium".into()],
             oidc_ssh_key_exchange: true,
+            resource_roles: Default::default(),
             not_before: 1,
             not_after: 2,
         }
@@ -3522,6 +3549,33 @@ mod tests {
         if let AccessStatement::Grant { unix_ids, .. } = &mut grant {
             unix_ids.remove("nobody-else");
             unix_ids.insert("avery".into(), UnixId { uid: 0, gid: 0 });
+        }
+        assert!(validate_access_statement(&grant).is_err());
+    }
+
+    #[test]
+    fn access_validation_checks_resource_selectors_and_roles() {
+        let mut grant = oidc_grant("avery");
+        if let AccessStatement::Grant { resource_roles, .. } = &mut grant {
+            resource_roles.insert("vfs:desktop/fpl/projects/".into(), "viewer".into());
+            resource_roles.insert("records:fpl/crm".into(), "editor".into());
+        }
+        validate_access_statement(&grant).unwrap();
+
+        if let AccessStatement::Grant { resource_roles, .. } = &mut grant {
+            resource_roles.insert("bucket:fpl".into(), "viewer".into());
+        }
+        assert!(validate_access_statement(&grant).is_err());
+
+        if let AccessStatement::Grant { resource_roles, .. } = &mut grant {
+            resource_roles.remove("bucket:fpl");
+            resource_roles.insert("vfs:desktop/../other".into(), "viewer".into());
+        }
+        assert!(validate_access_statement(&grant).is_err());
+
+        if let AccessStatement::Grant { resource_roles, .. } = &mut grant {
+            resource_roles.remove("vfs:desktop/../other");
+            resource_roles.insert("vfs:desktop/fpl".into(), "owner\nadmin".into());
         }
         assert!(validate_access_statement(&grant).is_err());
     }

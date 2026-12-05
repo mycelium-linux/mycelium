@@ -195,6 +195,21 @@ Properties:
 - No per-request central check. A host that has the signed grant and a fresh
   revocation view can answer offline.
 
+### Resource grant projection (increment 1)
+
+The existing `AccessStatement::Grant` carries an optional additive
+`resource_roles` map from canonical resource ID to role. The canonical IDs are
+`vfs:<desktop>/<path>`, `records:<book>`, `spore:<id>`, and `site:<name>`.
+An exact selector matches one resource; a selector ending in `/` is an explicit
+bounded subtree grant. There is no wildcard/glob, no scope-to-resource
+inference, and absence denies. Evaluation returns the effective role, the
+matching selector, and a machine-readable allow/deny reason.
+
+This is a projection of the same signed grant, not a second ACL or IdP. Fleet /
+tenant context and serving-node revocation remain the authority model's
+responsibilities; old grants without `resource_roles` decode as empty and keep
+their existing host/SSH scope only.
+
 Sharing a Desktop is not the same as sharing every thread in it. A thread share
 is narrower than Desktop membership; Desktop membership does not automatically
 grant each project or thread. That is the same containment rule the VFS and
