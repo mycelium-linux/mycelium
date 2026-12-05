@@ -4,6 +4,10 @@
 identity is an iroh endpoint id, and routes are learned from the service catalog.
 The process is small and stateless; **myceliumd owns it**.
 
+For the Alpine/OpenRC image contract, including enrollment-before-tunnel and
+routing-isolation requirements, see
+[alpine-fleet-access.md](alpine-fleet-access.md).
+
 Registration is a daemon responsibility, not a client one. The catalog and the
 observation lease are both daemon state. A client that registers itself leaves a
 stale observation until its TTL when it crashes, and the node then looks alive
