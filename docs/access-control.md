@@ -276,3 +276,17 @@ signature, key ID, issuer, audience, subject, and expiry. The only output is a
 normalized identity contract (`principal`, issuer, subject, optional email,
 groups, and expiry). The access authority remains responsible for policy and
 signing; the OIDC adapter cannot mint a grant by itself.
+
+## Runtime resource projection
+
+`myceliumd::runtime_access::resource_decision` binds a retained signed grant to
+the fleet(s) authenticated for a peer before evaluating its resource selector.
+A legacy grant with no `fleet:` scope is accepted only when the peer
+authenticates for exactly one fleet; a fleet-scoped grant must match the
+authenticated fleet; multiple fleet scopes are refused. Revocation is supplied
+by the serving node's canonical access view, not a second store.
+
+The transport handshake supplies the verified peer fleet set. This projection is
+not a second ACL or a resource registry; it is the daemon-side check that keeps
+mixed-version grants fail-closed while the Iroh/mTLS handshake integration is
+completed.
