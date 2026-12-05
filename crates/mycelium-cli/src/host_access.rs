@@ -1,6 +1,7 @@
 //! Linux host enforcement. Gossip is an untrusted carrier: privileged decisions
 //! are recomputed from signatures, root-owned trust configuration and local time.
 //! No peer identity or daemon-provided `active` flag conveys grant authority.
+use mycelium_peer_protocol::identity::fleet_from_scope;
 use mycelium_peer_protocol::{AccessRecord, AccessStatement, AuthorityRecord, UnixId};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -51,6 +52,9 @@ struct Plan {
     managed_users: BTreeSet<String>,
     /// Present only for accounts whose grant carries an authority-signed ID.
     unix_ids: BTreeMap<String, UnixId>,
+    /// Fleet scopes seen on active grants. Empty means legacy single-fleet
+    /// grants only; a mix of legacy and fleet-scoped grants is refused below.
+    fleets: BTreeSet<String>,
     sudoers: String,
     pam_access: String,
 }
@@ -170,6 +174,8 @@ fn derive(
     }
     let mut accounts = BTreeMap::<String, BTreeSet<String>>::new();
     let mut unix_ids_out = BTreeMap::<String, UnixId>::new();
+    let mut active_fleets = BTreeSet::new();
+    let mut legacy_active = false;
     let mut sudo_expiries = BTreeMap::<String, u64>::new();
     let mut ssh_principals = BTreeMap::<String, BTreeSet<String>>::new();
     let mut verified = Vec::new();
@@ -178,6 +184,7 @@ fn derive(
         let AccessStatement::Grant {
             principal,
             roles,
+            scopes,
             unix_users,
             unix_ids: grant_ids,
             not_before,
@@ -201,6 +208,30 @@ fn derive(
         );
         if !active {
             continue;
+        }
+        let mut grant_fleets = BTreeSet::new();
+        for scope in scopes {
+            match fleet_from_scope(scope) {
+                Ok(Some(fleet)) => {
+                    grant_fleets.insert(fleet.as_str().to_owned());
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    return Err(format!(
+                        "grant `{principal}` has invalid fleet scope `{scope}`: {error}"
+                    ))
+                }
+            }
+        }
+        if grant_fleets.len() > 1 {
+            return Err(format!(
+                "grant `{principal}` carries more than one fleet scope; refusing ambiguous host access"
+            ));
+        }
+        if grant_fleets.is_empty() {
+            legacy_active = true;
+        } else {
+            active_fleets.extend(grant_fleets);
         }
         let roles: BTreeSet<_> = roles
             .iter()
@@ -282,6 +313,12 @@ fn derive(
             }
         }
     }
+    if legacy_active && !active_fleets.is_empty() {
+        return Err(
+            "mixed legacy and fleet-scoped access grants; complete the fleet migration before applying host access"
+                .into(),
+        );
+    }
     for user in &previous {
         atom(user)?;
     }
@@ -326,6 +363,7 @@ fn derive(
             sudo_users,
             managed_users,
             unix_ids: unix_ids_out,
+            fleets: active_fleets,
             sudoers,
             pam_access,
         },
@@ -1232,5 +1270,78 @@ mod tests {
         )
         .unwrap();
         assert!(plan.sudoers.contains("NOTAFTER=19700101000515Z"));
+    }
+
+    fn signed_grant(scopes: Vec<&str>, grant_id: &str, user: &str) -> (Policy, AccessRecord) {
+        let key = ed25519_dalek::SigningKey::from_bytes(&[8; 32]);
+        let record = AccessRecord::sign(
+            &key,
+            AccessStatement::Grant {
+                grant_id: grant_id.into(),
+                principal: user.into(),
+                serial: 1,
+                roles: vec!["operator".into()],
+                scopes: scopes.into_iter().map(str::to_owned).collect(),
+                unix_users: vec![user.into()],
+                unix_ids: Default::default(),
+                ssh_public_keys: vec![],
+                oidc_audiences: vec![],
+                oidc_ssh_key_exchange: false,
+                resource_roles: Default::default(),
+                not_before: 10,
+                not_after: 20,
+            },
+        )
+        .unwrap();
+        let mut policy = policy();
+        policy.legacy_access_keys = BTreeSet::from([record.signer.clone()]);
+        (policy, record)
+    }
+
+    #[test]
+    fn mixed_legacy_and_fleet_scoped_grants_fail_closed() {
+        let (policy, legacy) = signed_grant(vec![], "legacy", "mames");
+        let (_, fleet) = signed_grant(vec!["fleet:fpl"], "fleet", "james");
+        let snapshot = serde_json::json!({
+            "grants": [
+                {"active": true, "record": legacy},
+                {"active": true, "record": fleet}
+            ],
+            "revocations": []
+        });
+        let error = derive(
+            &policy,
+            &snapshot,
+            &serde_json::json!([]),
+            BTreeSet::new(),
+            15,
+        )
+        .unwrap_err();
+        assert!(error.contains("mixed legacy and fleet-scoped"), "{error}");
+    }
+
+    #[test]
+    fn fleet_scoped_grant_is_visible_and_single_mode_is_required() {
+        let (policy, record) = signed_grant(vec!["fleet:fpl"], "fleet", "mames");
+        let (plan, _) = derive(
+            &policy,
+            &snapshot(&record, true, vec![]),
+            &serde_json::json!([]),
+            BTreeSet::new(),
+            15,
+        )
+        .unwrap();
+        assert_eq!(plan.fleets, BTreeSet::from(["fpl".into()]));
+
+        let (policy, record) = signed_grant(vec!["fleet:fpl", "fleet:home"], "two", "mames");
+        let error = derive(
+            &policy,
+            &snapshot(&record, true, vec![]),
+            &serde_json::json!([]),
+            BTreeSet::new(),
+            15,
+        )
+        .unwrap_err();
+        assert!(error.contains("more than one fleet scope"), "{error}");
     }
 }
