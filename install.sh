@@ -45,13 +45,16 @@ YES=0
 FORCE=0
 START=1
 ENABLE_UPDATES=0
-ENROLL=ask
-VPN=ask
-VFS=ask
-SOIL=ask
-BOB=ask
-OPERATOR=ask
-GEODE=ask
+# Owner defaults are opt-out: ordinary owner resources are available without a
+# menu. Explicit --no-* flags are honoured and persisted across reinstalls in
+# $MYCELIUM_HOME/install.defaults so an opt-out is not silently re-enabled.
+ENROLL=no
+VPN=yes
+VFS=yes
+SOIL=yes
+BOB=yes
+OPERATOR=yes
+GEODE=no
 TRUST_CERT=ask
 CLAIM=
 CLAIM_FILE=
@@ -233,6 +236,26 @@ ask_secret() {
     else
         printf '%s' "${2:-}"
     fi
+}
+
+# Component opt-outs persist across reinstall/upgrade. Only the known keys are
+# read; the file is written by this installer with 0600 permissions.
+load_optouts() {
+    [ -f "$MYCELIUM_HOME/install.defaults" ] || return 0
+    while IFS='=' read -r key value; do
+        case "$key" in
+            VPN|VFS|SOIL|BOB|OPERATOR|GEODE)
+                case "$value" in yes|no) eval "$key=$value" ;; esac ;;
+        esac
+    done <"$MYCELIUM_HOME/install.defaults"
+}
+
+save_optouts() {
+    [ "$DRY_RUN" = 0 ] || return 0
+    mkdir -p "$MYCELIUM_HOME"
+    ( umask 077
+      printf 'VPN=%s\nVFS=%s\nSOIL=%s\nBOB=%s\nOPERATOR=%s\nGEODE=%s\n' \
+        "$VPN" "$VFS" "$SOIL" "$BOB" "$OPERATOR" "$GEODE" >"$MYCELIUM_HOME/install.defaults" )
 }
 
 choose() {
@@ -1572,6 +1595,7 @@ main() {
             [ "$value" = ask ] && die "no terminal for prompts; pass --yes or set --vpn/--no-vpn, --vfs/--no-vfs, --soil/--no-soil, --bob/--no-bob, --operator/--no-operator, --geode/--no-geode, and --enroll/--no-enroll"
         done
     fi
+    load_optouts
     preflight
     say "Mycelium installer"
     note "home: $MYCELIUM_HOME"
@@ -1588,9 +1612,13 @@ main() {
     choose BOB yes "Install build offload (fpl-bob + sccache)?"
     choose OPERATOR yes "Configure the operator surface (frontdoor, skills, completions)?"
     choose GEODE no "Install the optional geode credential broker?"
-    if [ "$ENROLL" = ask ]; then
-        if ask_yes "Enroll or repair this node's fleet membership?" yes; then ENROLL=yes; else ENROLL=no; fi
+    if [ -n "$CLAIM" ] || [ -n "$CLAIM_FILE" ]; then ENROLL=yes; fi
+    if [ "$ENROLL" != yes ]; then
+        note "owner defaults applied; this node is not enrolled yet"
+        note "join later with: install.sh --code MYC1-... (or mycelium setup --claim-file PATH)"
     fi
+    note "components: VPN=$VPN VFS=$VFS SOIL=$SOIL BOB=$BOB OPERATOR=$OPERATOR GEODE=$GEODE (opt out with --no-vpn --no-vfs --no-soil --no-bob --no-operator)"
+    save_optouts
     pause_updater
     if [ "$ENABLE_UPDATES" = 1 ]; then trap resume_updater EXIT; fi
     install_mycelium

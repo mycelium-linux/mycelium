@@ -1,8 +1,13 @@
 # One-command workstation install
 
 `install.sh` is the single entry point for a Mycelium workstation. It builds or
-installs the core binaries, enrolls the node, and then asks which optional
-components to install:
+installs the core binaries, enrolls the node, and enables the owner's ordinary
+resources without a component menu. Capability availability is opt-out: the
+owner defaults are on, and `--no-vpn`, `--no-vfs`, `--no-soil`, `--no-bob`,
+`--no-operator` and `--no-geode` are honoured and persisted across reinstall and
+upgrade (see [onboarding-defaults.md](onboarding-defaults.md)). Sensitive
+operations (camera/mic/screen capture, destructive or privileged actions,
+sensitive device control) are consent-gated and never enabled by a menu:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/mycelium-linux/mycelium/master/install.sh | bash
