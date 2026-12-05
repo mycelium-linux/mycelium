@@ -149,6 +149,8 @@ read-only enrollment envelope, a per-node QEMU UUID, and a per-fleet
   no claim/CSR transmission;
 - replay negative (fresh overlay, same consumed envelope) did not enroll a
   second identity;
+- real guest cleanup/revocation after successful enrollment: identity gone and
+  `FUNGOS_ENROLLMENT_REVOKED` receipt present;
 - Mycelium unit test `invitation_is_consumed_only_once` passed.
 
 ### PXE/iPXE (design only)
