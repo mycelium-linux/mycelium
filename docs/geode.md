@@ -188,3 +188,7 @@ assert_eq!(lease.expose().unwrap(), b"hunter2");
 - Automatic backend selection or silent fallback.
 - Relying-party passkey verification, OIDC ID-token verification, or password
   hashing. Those belong to the verifier (`fpl-auth`), not the client store.
+
+See [Geode replica profiles](geode-replica.md) for the recipient-scoped
+ciphertext artifact used to materialize authorized credentials on eligible
+gateway replicas. It is not a fleet-wide credential share.

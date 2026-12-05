@@ -36,4 +36,6 @@ pub enum GeodeError {
     Backend(String),
     #[error("geode broker: {0}")]
     Broker(String),
+    #[error("geode replica: {0}")]
+    Replica(String),
 }
