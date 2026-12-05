@@ -112,6 +112,8 @@ fn derive(configured: &[Route], index: &ServiceIndex) -> Vec<Route> {
             service_proxy: None,
             remote_token_env: None,
             remote_token_file: None,
+            remote_token_files: std::collections::BTreeMap::new(),
+            required_capability: None,
             priority: 0,
             require_client_cert: false,
         })
@@ -166,6 +168,8 @@ mod tests {
             service_proxy: None,
             remote_token_env: None,
             remote_token_file: None,
+            remote_token_files: std::collections::BTreeMap::new(),
+            required_capability: None,
             priority,
             require_client_cert: false,
         }
