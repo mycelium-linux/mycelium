@@ -34,6 +34,26 @@ pub struct ProxyTarget {
     pub request: ServiceRequest,
 }
 
+/// One explicit serving-side authorization. The service listener only dials a
+/// target when the authenticated Iroh endpoint and the exact target match an
+/// entry here. An empty list preserves the legacy operator opt-in; new
+/// deployments should name every peer and target.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct AllowedTarget {
+    /// Full 64-hex Iroh endpoint id of the calling peer.
+    pub peer: String,
+    /// Requested host hint (loopback or an exact allowlisted IP).
+    pub host: String,
+    /// Exact service port.
+    pub port: u16,
+    /// Optional exact dial address for a service that binds only a non-loopback
+    /// address (for example a node-local overlay address). The request still
+    /// names the loopback hint; only this explicit mapping changes the dial.
+    #[serde(default)]
+    pub connect: Option<String>,
+}
+
 /// The daemon supplies this from the .myc catalog (overlay records + service
 /// leases). It resolves a requested host/port to a peer and a remote target.
 #[async_trait::async_trait]
@@ -62,20 +82,31 @@ pub struct ProxyConfig {
     /// a misconfigured listener cannot become an open relay.
     #[serde(default)]
     pub allow_loopback_targets: bool,
+    /// Serving side only: explicit peer/host/port authorizations. When
+    /// non-empty, a connection must match one entry exactly. Empty preserves
+    /// the legacy loopback opt-in for existing installs.
+    #[serde(default)]
+    pub allow_targets: Vec<AllowedTarget>,
 }
 
 fn default_listen() -> String {
     "127.0.0.1:1080".into()
 }
 
+/// Stable UDP port for the service endpoint. The sync endpoint already owns
+/// 7444; a separate fixed port lets the client derive the peer address from
+/// the existing sync hints without publishing a second endpoint record.
+pub const DEFAULT_SERVICE_PORT: u16 = 7446;
+
 impl Default for ProxyConfig {
     fn default() -> Self {
         Self {
             enabled: false,
             listen: default_listen(),
-            port: None,
+            port: Some(DEFAULT_SERVICE_PORT),
             public_relays: false,
             allow_loopback_targets: false,
+            allow_targets: Vec::new(),
         }
     }
 }
@@ -92,7 +123,81 @@ impl ProxyConfig {
         if listen.port() == 0 {
             return Err("proxy listener port must not be 0".into());
         }
+        if self.port == Some(0) {
+            return Err("proxy service port must not be 0".into());
+        }
+        for target in &self.allow_targets {
+            if target.peer.len() != 64 || !target.peer.chars().all(|c| c.is_ascii_hexdigit()) {
+                return Err("allow_targets peer must be a 64-hex Iroh endpoint id".into());
+            }
+            if target.port == 0 {
+                return Err("allow_targets port must not be 0".into());
+            }
+            if let Some(connect) = &target.connect {
+                connect
+                    .parse::<std::net::SocketAddr>()
+                    .map_err(|_| "allow_targets connect must be an IP:port")?;
+            }
+            if !target.host.eq_ignore_ascii_case("localhost")
+                && target.host.parse::<std::net::IpAddr>().is_err()
+            {
+                return Err("allow_targets host must be an IP address or localhost".into());
+            }
+        }
+        if !self.allow_targets.is_empty() && !self.allow_loopback_targets {
+            return Err("allow_targets requires allow_loopback_targets".into());
+        }
         Ok(())
+    }
+
+    /// Whether an authenticated peer may ask this listener to dial `request`.
+    pub fn permits(&self, peer: &str, request: &ServiceRequest) -> bool {
+        if !self.allow_loopback_targets || request.port == 0 {
+            return false;
+        }
+        if self.allow_targets.is_empty() {
+            return validate_target(request, true).is_ok();
+        }
+        if request.host.trim().is_empty()
+            || (!request.host.eq_ignore_ascii_case("localhost")
+                && request.host.parse::<std::net::IpAddr>().is_err())
+        {
+            return false;
+        }
+        self.allow_targets.iter().any(|allowed| {
+            allowed.peer.eq_ignore_ascii_case(peer)
+                && allowed.port == request.port
+                && (allowed.host.eq_ignore_ascii_case(&request.host)
+                    || (allowed.host.eq_ignore_ascii_case("localhost")
+                        && matches!(request.host.as_str(), "127.0.0.1" | "::1")))
+        })
+    }
+
+    /// The exact address this listener should dial for an authorized request.
+    /// An allowlist entry may name a loopback request hint and a different
+    /// local service address; otherwise the request itself is used.
+    pub fn dial_address(&self, peer: &str, request: &ServiceRequest) -> Option<String> {
+        if !self.permits(peer, request) {
+            return None;
+        }
+        if let Some(allowed) = self.allow_targets.iter().find(|allowed| {
+            allowed.peer.eq_ignore_ascii_case(peer)
+                && allowed.port == request.port
+                && (allowed.host.eq_ignore_ascii_case(&request.host)
+                    || (allowed.host.eq_ignore_ascii_case("localhost")
+                        && matches!(request.host.as_str(), "127.0.0.1" | "::1")))
+        }) {
+            if let Some(connect) = &allowed.connect {
+                return Some(connect.clone());
+            }
+        }
+        if request.host.eq_ignore_ascii_case("localhost") {
+            return Some(format!("127.0.0.1:{}", request.port));
+        }
+        Some(match request.host.parse::<std::net::IpAddr>() {
+            Ok(ip) => std::net::SocketAddr::new(ip, request.port).to_string(),
+            Err(_) => format!("{}:{}", request.host, request.port),
+        })
     }
 }
 
@@ -123,7 +228,7 @@ pub async fn bind_service_endpoint(
     use iroh::endpoint::{BindOpts, PortmapperConfig, QuicTransportConfig};
     let key = crate::peer::transport_key(&home.join("iroh-secret.key"))
         .map_err(|error| format!("service transport key: {error}"))?;
-    let port = config.port.unwrap_or(0);
+    let port = config.port.unwrap_or(DEFAULT_SERVICE_PORT);
     let builder = iroh::Endpoint::builder(iroh::endpoint::presets::N0)
         .secret_key(key)
         .clear_ip_transports()
@@ -160,8 +265,9 @@ pub async fn bind_service_endpoint(
 #[cfg(feature = "iroh-sync")]
 pub async fn serve_connection(
     connection: iroh::endpoint::Connection,
-    allow_loopback_targets: bool,
+    policy: &ProxyConfig,
 ) -> Result<(), String> {
+    let peer = connection.remote_id().to_string();
     let (mut send, mut recv) = connection
         .accept_bi()
         .await
@@ -174,13 +280,22 @@ pub async fn serve_connection(
             return Err(error);
         }
     };
-    if let Err(error) = validate_target(&request, allow_loopback_targets) {
+    if !policy.permits(&peer, &request) {
         let _ = send.write_all(&[ACK_REFUSED]).await;
         let _ = send.finish();
-        return Err(error.to_string());
+        return Err(format!(
+            "service target {}:{} is not authorized for peer {peer}",
+            request.host, request.port
+        ));
     }
-    // Only loopback targets survive validation above, so bind to that address.
-    let address = format!("{}:{}", request.host, request.port);
+    let Some(address) = policy.dial_address(&peer, &request) else {
+        let _ = send.write_all(&[ACK_REFUSED]).await;
+        let _ = send.finish();
+        return Err(format!(
+            "service target {}:{} is not authorized for peer {peer}",
+            request.host, request.port
+        ));
+    };
     let mut target = match tokio::net::TcpStream::connect(&address).await {
         Ok(target) => target,
         Err(error) => {
@@ -265,18 +380,19 @@ pub async fn start(
         return Err("proxy is not enabled in proxy.json".into());
     }
     let endpoint = bind_service_endpoint(&home, &config).await?;
-    let allow_loopback = config.allow_loopback_targets;
+    let policy = config.clone();
 
     // Serving loop: accept peer relay sessions and bridge them to loopback.
     {
         let endpoint = endpoint.clone();
         tokio::spawn(async move {
             while let Some(incoming) = endpoint.accept().await {
+                let policy = policy.clone();
                 tokio::spawn(async move {
                     let Ok(connection) = incoming.await else {
                         return;
                     };
-                    if let Err(error) = serve_connection(connection, allow_loopback).await {
+                    if let Err(error) = serve_connection(connection, &policy).await {
                         eprintln!("myceliumd: service relay: {error}");
                     }
                 });
@@ -319,7 +435,7 @@ async fn handle_client(
         .await
         .map_err(|error| format!("proxy handshake: {error}"))?;
     let (host, port) = if first[0] == 0x05 {
-        read_socks5_target(&mut client).await?
+        read_socks5_target(&mut client, first[0]).await?
     } else {
         read_http_connect(&mut client, first[0]).await?
     };
@@ -336,14 +452,21 @@ async fn handle_client(
 
 /// Minimal SOCKS5 CONNECT (no authentication). Returns the requested host/port.
 #[cfg(feature = "iroh-sync")]
-async fn read_socks5_target(client: &mut tokio::net::TcpStream) -> Result<(String, u16), String> {
-    // Greeting: version, nmethods, methods. We only advertise "no auth" (0x00).
-    let mut header = [0u8; 2];
+async fn read_socks5_target(
+    client: &mut tokio::net::TcpStream,
+    version: u8,
+) -> Result<(String, u16), String> {
+    // Greeting: version, nmethods, methods. The caller already consumed the
+    // version while classifying the connection, so read only the method count.
+    if version != 0x05 {
+        return Err("socks5 greeting has the wrong version".into());
+    }
+    let mut count = [0u8; 1];
     client
-        .read_exact(&mut header)
+        .read_exact(&mut count)
         .await
         .map_err(|error| format!("socks5 greeting: {error}"))?;
-    let nmethods = header[1] as usize;
+    let nmethods = count[0] as usize;
     let mut methods = vec![0u8; nmethods];
     client
         .read_exact(&mut methods)
@@ -506,6 +629,82 @@ mod tests {
         let config = load_config(&home).unwrap();
         assert!(config.enabled);
         assert!(config.allow_loopback_targets);
+    }
+
+    #[test]
+    fn allow_targets_are_explicit_and_bounded() {
+        let peer = "2fd5bf85bb21f71baae31a02beb0b34adb09be50c375975c0bf721588dcd2e5f";
+        let config = ProxyConfig {
+            enabled: true,
+            allow_loopback_targets: true,
+            allow_targets: vec![AllowedTarget {
+                peer: peer.into(),
+                host: "127.0.0.1".into(),
+                port: 4001,
+                connect: Some("[fd7a:115c:a1f0:0:cdd6:ddc5:52a9:20cc]:4001".into()),
+            }],
+            ..ProxyConfig::default()
+        };
+        assert!(config.validate().is_ok());
+        assert!(config.permits(
+            peer,
+            &ServiceRequest {
+                host: "127.0.0.1".into(),
+                port: 4001,
+            }
+        ));
+        assert!(!config.permits(
+            peer,
+            &ServiceRequest {
+                host: "127.0.0.1".into(),
+                port: 4002,
+            }
+        ));
+        assert!(!config.permits(
+            "07f16ef24267feb9119b3e13d3caf469a29cb87e9b115e0b44d97852f750f62c",
+            &ServiceRequest {
+                host: "127.0.0.1".into(),
+                port: 4001
+            }
+        ));
+        assert_eq!(
+            config
+                .dial_address(
+                    peer,
+                    &ServiceRequest {
+                        host: "127.0.0.1".into(),
+                        port: 4001,
+                    }
+                )
+                .as_deref(),
+            Some("[fd7a:115c:a1f0:0:cdd6:ddc5:52a9:20cc]:4001")
+        );
+        let mut open = config.clone();
+        open.allow_targets.clear();
+        assert!(open.permits(
+            peer,
+            &ServiceRequest {
+                host: "127.0.0.1".into(),
+                port: 4002
+            }
+        ));
+        let mut remote = config;
+        remote.allow_targets[0].host = "10.0.0.1".into();
+        assert!(remote.validate().is_ok());
+        assert!(remote.permits(
+            peer,
+            &ServiceRequest {
+                host: "10.0.0.1".into(),
+                port: 4001
+            }
+        ));
+        assert!(!remote.permits(
+            peer,
+            &ServiceRequest {
+                host: "10.0.0.2".into(),
+                port: 4001
+            }
+        ));
     }
 
     #[test]

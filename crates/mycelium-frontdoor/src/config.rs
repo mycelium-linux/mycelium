@@ -17,6 +17,10 @@ pub struct Route {
     /// Mycelium service kind used for remote candidates, e.g. `ai`.
     #[serde(default)]
     pub service_kind: Option<String>,
+    /// Optional SOCKS5 endpoint used only for remote upstreams. This is the
+    /// native `mycelium/service/1` proxy, not a kernel-route dependency.
+    #[serde(default)]
+    pub service_proxy: Option<String>,
     /// Environment variable holding the bearer token for remote candidates.
     /// The caller's local token is never forwarded to a discovered peer.
     #[serde(default)]
@@ -234,6 +238,30 @@ impl FrontdoorConfig {
                 }
                 needs_discovery = true;
             }
+            if let Some(proxy) = &route.service_proxy {
+                let proxy = reqwest::Url::parse(proxy).map_err(|_| {
+                    ConfigError::Validation(format!(
+                        "route `{}` has an invalid service_proxy URL",
+                        route.name
+                    ))
+                })?;
+                if !matches!(proxy.scheme(), "socks5" | "socks5h")
+                    || proxy.host_str().is_none()
+                    || proxy.username() != ""
+                    || proxy.password().is_some()
+                {
+                    return Err(ConfigError::Validation(format!(
+                        "route `{}` service_proxy must be socks5:// or socks5h://host:port",
+                        route.name
+                    )));
+                }
+                if route.upstreams.is_empty() {
+                    return Err(ConfigError::Validation(format!(
+                        "route `{}` service_proxy needs a remote upstream",
+                        route.name
+                    )));
+                }
+            }
             if route
                 .remote_token_env
                 .as_deref()
@@ -403,6 +431,18 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["http://127.0.0.1:4000/", "https://ai.fpl.dev/"]
         );
+    }
+
+    #[test]
+    fn a_service_proxy_is_a_bounded_socks_endpoint() {
+        let valid = config(
+            r#"{"routes":[{"name":"ai","hosts":["ai.myc"],"upstream":"http://pris.myc:4001","service_proxy":"socks5h://127.0.0.1:1080"}]}"#,
+        );
+        assert!(valid.validate().is_ok());
+        let invalid = config(
+            r#"{"routes":[{"name":"ai","hosts":["ai.myc"],"upstream":"http://pris.myc:4001","service_proxy":"http://127.0.0.1:1080"}]}"#,
+        );
+        assert!(invalid.validate().is_err());
     }
 
     #[test]
