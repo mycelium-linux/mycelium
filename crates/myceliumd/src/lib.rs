@@ -35,6 +35,7 @@ pub mod protocol;
 pub mod proxy;
 pub mod resources;
 pub mod rpc;
+pub mod runtime_access;
 mod security;
 pub mod service;
 mod service_env;
