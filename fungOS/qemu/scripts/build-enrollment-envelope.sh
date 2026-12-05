@@ -20,11 +20,15 @@ usage: build-enrollment-envelope.sh \
   --claim FILE --output IMAGE \
   --instance-id ID --authority URL --ca PEM \
   --peer-name NAME --site SITE \
+  [--peers seed[,seed...]] \
   [--expires-at EPOCH] [--profile fungos-qemu]
 
 The claim must be a single-use MYC1 peer claim minted for --peer-name by the
 authority at --authority. --ca is the authority's ca.pem; the guest pins its
-SHA-256. The output must not already exist.
+SHA-256 and preflights /v1/enrollment/ca before transmitting the claim/CSR.
+--peers is the real seed list written only after the CA pin is verified; the
+invitation itself should carry a blackhole seed so membership is not activated
+early. The output must not already exist.
 EOF
     exit 2
 }
@@ -36,6 +40,7 @@ authority=
 ca=
 peer_name=
 site=
+peers=
 expires_at=
 profile=fungos-qemu
 
@@ -48,6 +53,7 @@ while [ "$#" -gt 0 ]; do
         --ca) ca=${2:-}; shift 2 ;;
         --peer-name) peer_name=${2:-}; shift 2 ;;
         --site) site=${2:-}; shift 2 ;;
+        --peers) peers=${2:-}; shift 2 ;;
         --expires-at) expires_at=${2:-}; shift 2 ;;
         --profile) profile=${2:-}; shift 2 ;;
         *) usage ;;
@@ -91,6 +97,9 @@ valid_label "$peer_name" || { echo "unsafe peer name: $peer_name" >&2; exit 1; }
 valid_label "$site" || { echo "unsafe site: $site" >&2; exit 1; }
 valid_instance_id "$instance_id" || { echo "invalid instance id: $instance_id" >&2; exit 1; }
 valid_authority "$authority" || { echo "invalid authority URL: $authority" >&2; exit 1; }
+if [ -n "$peers" ]; then
+    case "$peers" in *[[:space:]]*) echo "peer seed list contains whitespace" >&2; exit 1 ;; esac
+fi
 
 # Decode the MYC1 claim (hex-encoded compact JSON) without adding a host
 # dependency. The claim is small and bounded by the same 4096-byte limit the
@@ -157,6 +166,7 @@ work_dir=$(mktemp -d)
 trap 'rm -rf "$work_dir"' EXIT INT TERM
 umask 077
 install -m 0600 "$claim" "$work_dir/claim"
+install -m 0644 "$ca" "$work_dir/ca.pem"
 cat > "$work_dir/enrollment.env" <<EOF
 SCHEMA=2
 MODE=test-only
@@ -167,6 +177,8 @@ INSTANCE_ID=$instance_id
 AUTHORITY=$authority
 CA_SHA256=$ca_sha256
 CLAIM_SHA256=$claim_sha256
+PEERS=$peers
+PREFLIGHT=/v1/enrollment/ca
 ISSUED_AT=$now
 EXPIRES_AT=$expires_at
 EOF

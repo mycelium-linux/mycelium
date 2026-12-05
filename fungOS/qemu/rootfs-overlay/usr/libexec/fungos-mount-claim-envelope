@@ -73,6 +73,29 @@ fungos_valid_sha256 "$claim_sha" || {
     exit 1
 }
 
+ca_sha=$(fungos_kv "$metadata" CA_SHA256) || {
+    echo "fungOS enrollment envelope has no CA_SHA256" >&2
+    exit 1
+}
+fungos_valid_sha256 "$ca_sha" || {
+    echo "invalid CA_SHA256 in fungOS enrollment envelope" >&2
+    exit 1
+}
+[ -r "$mountpoint/ca.pem" ] || {
+    echo "fungOS enrollment envelope has no pinned ca.pem" >&2
+    exit 1
+}
+fungos_ca_pin_matches "$mountpoint/ca.pem" "$ca_sha" || {
+    echo "fungOS enrollment envelope ca.pem does not match CA_SHA256" >&2
+    exit 1
+}
+
+peers=$(fungos_kv "$metadata" PEERS 2>/dev/null || true)
+fungos_valid_peer_list "$peers" || {
+    echo "unsafe PEERS value in fungOS enrollment envelope" >&2
+    exit 1
+}
+
 expires_at=$(fungos_kv "$metadata" EXPIRES_AT) || {
     echo "fungOS enrollment envelope has no EXPIRES_AT" >&2
     exit 1
@@ -94,6 +117,7 @@ mkdir -p "$staging"
 chmod 0700 "$staging"
 install -m 0600 "$claim" "$staging/claim"
 install -m 0600 "$metadata" "$staging/enrollment.env"
+install -m 0644 "$mountpoint/ca.pem" "$staging/ca.pem"
 if [ -r "$mountpoint/first-contact.env" ]; then
     install -m 0600 "$mountpoint/first-contact.env" "$staging/first-contact.env"
 else

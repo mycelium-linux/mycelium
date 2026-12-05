@@ -79,7 +79,8 @@ Then bind that claim to one QEMU instance and pin the authority CA:
   --instance-id 11111111-2222-3333-4444-555555555555 \
   --authority http://192.0.2.1:8788 \
   --ca /secure/test-enrollment-ca/ca.pem \
-  --peer-name muse-install-test-01 --site beachhead
+  --peer-name muse-install-test-01 --site beachhead \
+  --peers <real-seed>:7443
 ```
 
 Delete the plaintext claim after creating the image. Attach the image to the
@@ -91,13 +92,26 @@ guest as a read-only raw VirtIO disk and launch QEMU with the same instance id:
 ```
 
 The guest mounts the envelope read-only, verifies schema, instance id, claim
-digest and expiry, stages the claim into mode-0600 tmpfs, and unmounts the
-envelope. `fungos-enroll-test` then calls `mycelium setup --claim-file` with
-`--system-service` and `--path /var/lib/mycelium`. The guest generates its
-private key locally; the authority only signs the CSR. After setup the adapter
-verifies that the installed mesh CA matches `CA_SHA256`, writes a receipt, and
+digest, expiry and the pinned public `ca.pem`, stages the claim into mode-0600
+tmpfs, and unmounts the envelope. `fungos-enroll-test` then fetches
+`<AUTHORITY>/v1/enrollment/ca`, verifies that CA against `CA_SHA256` **before**
+transmitting anything, and only then invokes:
+
+```sh
+mycelium setup --claim-file /run/fungos-first-contact/claim \
+  --path /var/lib/mycelium --system-service --no-local-frontdoor
+```
+
+The guest generates its private key locally; the authority only signs the CSR.
+The invitation uses a blackhole seed. After the installed CA pin is verified,
+the adapter writes the real `PEERS`, restarts the service, writes a receipt, and
 removes the staged claim. A failure removes only the instance-bound test
 identity it created.
+
+The canonical `mycelium pair` listener does not expose the preflight endpoint
+today. The `muse-fleet` harness proxy implements the contract for the real guest
+test; production remains blocked until the pairing gateway or `mycelium setup`
+implements an equivalent pre-transmit CA check.
 
 For this experiment, use a second QEMU user-mode NIC to reach the LAN pairing
 authority. Keep the PXE NIC on the isolated bridge. No physical interface is

@@ -64,10 +64,16 @@ express by itself:
    product UUID (`-uuid`). A different instance refuses the envelope before the
    claim is staged. This rejects the ordinary clone/copied-disk case; it does not
    claim to defeat an attacker who also clones the hypervisor's UUID.
-3. **Pinned issuer and authority.** The claim is minted by an exact pairing
-   endpoint recorded in `AUTHORITY`. After enrollment, the installed
-   `pki/ca.pem` must match the envelope's `CA_SHA256`. A different issuer or CA
-   fails closed and the partial test identity is removed.
+3. **Pinned issuer and authority, verified before transmission.** The envelope
+   carries the public authority `ca.pem` and its `CA_SHA256`. The guest verifies
+   that pin locally, then performs a preflight `GET /v1/enrollment/ca` against
+   the exact `AUTHORITY` and verifies the returned CA against the same pin
+   **before** `mycelium setup` transmits the claim or CSR. The claim's embedded
+   endpoint, name and kind are also checked first. After enrollment the
+   installed `pki/ca.pem` is checked again as defense in depth.
+   The invitation carries a blackhole seed so the service can become locally
+   ready without joining the fleet; real `PEERS` are written only after the CA
+   pin is verified.
 4. **Digest and expiry.** `CLAIM_SHA256` binds the staged claim to the envelope
    metadata. `EXPIRES_AT` bounds the local handoff independently of the
    authority's invitation TTL.
@@ -89,7 +95,8 @@ The envelope is an 8 MiB ext4 image, label `FUNGOS_CLAIM`, mode `0600`:
 
 | File | Mode | Contents |
 | --- | --- | --- |
-| `enrollment.env` | `0600` | `SCHEMA=2`, `MODE=test-only`, `PROFILE`, `PEER_NAME`, `SITE`, `INSTANCE_ID`, `AUTHORITY`, `CA_SHA256`, `CLAIM_SHA256`, `ISSUED_AT`, `EXPIRES_AT` |
+| `enrollment.env` | `0600` | `SCHEMA=2`, `MODE=test-only`, `PROFILE`, `PEER_NAME`, `SITE`, `INSTANCE_ID`, `AUTHORITY`, `CA_SHA256`, `CLAIM_SHA256`, `PEERS`, `PREFLIGHT=/v1/enrollment/ca`, `ISSUED_AT`, `EXPIRES_AT` |
+| `ca.pem` | `0644` | public authority CA, verified against `CA_SHA256` before claim staging and transmission |
 | `claim` | `0600` | the `MYC1-` peer claim |
 | `first-contact.env` | `0600` | `PROFILE=fungos-qemu` |
 
@@ -99,7 +106,8 @@ Operator flow:
 # Authority: mint a short-lived, single-use peer invitation. `pair` waits for
 # one redemption and prints the claim; keep it out of the repository.
 mycelium pair --kind peer --name muse-install-test-01 --site beachhead \
-  --peer 100.120.101.5:7443 --ttl 10m --credential-ttl 2h
+  --peer 127.0.0.1:1 --ttl 10m --credential-ttl 2h
+# ^ blackhole seed: membership is activated only after the CA pin is verified.
 
 # Build host: bind the claim to one QEMU instance and pin the authority CA.
 fungOS/qemu/scripts/build-enrollment-envelope.sh \
@@ -108,7 +116,8 @@ fungOS/qemu/scripts/build-enrollment-envelope.sh \
   --instance-id 11111111-2222-3333-4444-555555555555 \
   --authority http://192.0.2.1:8788 \
   --ca /secure/test-enrollment-ca/ca.pem \
-  --peer-name muse-install-test-01 --site beachhead
+  --peer-name muse-install-test-01 --site beachhead \
+  --peers 100.120.101.5:7443
 
 # QEMU: the UUID is the instance binding; the envelope is read-only.
 qemu-system-x86_64 ... \
@@ -123,12 +132,24 @@ boot; the guest cannot delete read-only media.
 
 ## Platform plan
 
-### QEMU bootable image (implemented)
+### QEMU bootable image (implemented and exercised)
 
 Use the existing `fungOS/qemu` initramfs/root disk and `fungos-first-contact`
 adapter interface. This is the only implemented path in this ADR. It is
 test-only: isolated bridge, test authority, disposable disk, no production
 enrollment.
+
+The `muse-fleet` harness now boots the real
+`fungos-qemu-20261205.qcow2` through OVMF with a per-node overlay, a per-node
+read-only enrollment envelope, a per-node QEMU UUID, and a per-fleet
+`mycelium pair` authority behind the CA preflight proxy. Real guest evidence:
+
+- two fleets, one node each, both enrolled with distinct CA pins;
+- cross-fleet negative (fleet B claim, fleet A CA pin) blocked at preflight with
+  no claim/CSR transmission;
+- replay negative (fresh overlay, same consumed envelope) did not enroll a
+  second identity;
+- Mycelium unit test `invitation_is_consumed_only_once` passed.
 
 ### PXE/iPXE (design only)
 
@@ -190,6 +211,33 @@ read-only claim envelope or an authenticated provisioning API. No mobile-specifi
 identity service is introduced; OIDC/passkey enrollment remains a separate human
 identity concern. This is not implemented and has no production claim.
 
+## Preflight contract and current blocker
+
+The canonical Mycelium pairing listener (`mycelium pair`) does **not** expose a
+CA preflight endpoint today, and `mycelium setup` sends the claim/CSR before it
+returns or verifies the enrollment CA. A post-enrollment CA check alone is not
+sufficient for this security requirement.
+
+The bounded test contract is:
+
+```text
+GET <AUTHORITY>/v1/enrollment/ca
+200 application/x-pem-file
+<body: exact ca.pem bytes>
+```
+
+The guest must verify `sha256(body) == CA_SHA256` before invoking
+`mycelium setup`. The `muse-fleet` test harness implements this endpoint in a
+small proxy in front of the real `mycelium pair` redeem listener; the proxy
+serves only public CA bytes and forwards `/v1/invite/redeem` to the existing
+Mycelium authority. It is not a second CA, IdP, invitation store or control
+plane.
+
+Production is blocked until the pairing gateway itself implements this
+preflight endpoint (or `mycelium setup` gains an equivalent pre-transmit CA
+check). Until then only the harness proxy path is tested, and the generic
+`mycelium setup` path must not be described as secure enrollment.
+
 ## Invariants and tests
 
 The implementation lives in `fungOS/qemu`:
@@ -208,11 +256,16 @@ The implementation lives in `fungOS/qemu`:
 - rejection of an access claim used as a peer claim;
 - rejection of an expired envelope;
 - CA pin match and mismatch;
+- authority preflight CA mismatch fails before the fake `mycelium` is invoked;
+- claim endpoint/name/kind checked before transmission;
+- real seed list written only after the CA pin passes;
 - instance mismatch before setup;
 - idempotent same-claim/same-instance boot;
 - cleanup removing only an instance-bound test identity;
 - refusal to remove an identity bound to another instance;
-- local revocation receipt.
+- local revocation receipt;
+- real-guest cross-fleet claim/CA mismatch blocked before transmit;
+- real-guest replay with a fresh overlay does not produce a second identity.
 
 Run:
 
