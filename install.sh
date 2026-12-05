@@ -250,6 +250,25 @@ need_root() {
         || die "sudo was not granted; privileged setup was not started"
 }
 
+# Capability availability is opt-OUT, not opt-in. Resolve every remaining `ask`
+# to the owner default: an owner who says nothing gets the ordinary owner
+# resources, and every one of them keeps an explicit --no-<component> opt-out.
+# geode stays off by default: it brokers credentials, so it is a consent
+# capability rather than an ordinary owner resource.
+resolve_owner_defaults() {
+    _resolved=""
+    for _name in VPN VFS SOIL BOB OPERATOR ENROLL; do
+        eval "_value=\${$_name}"
+        if [ "$_value" = ask ]; then
+            eval "$_name=yes"
+            _resolved="$_resolved $_name=yes"
+        fi
+    done
+    if [ -n "$_resolved" ]; then
+        note "no terminal: applying owner defaults$_resolved (opt out with --no-vpn, --no-vfs, --no-soil, --no-bob, --no-operator, --no-enroll)"
+    fi
+}
+
 have_tty() {
     ( : </dev/tty ) 2>/dev/null
 }
@@ -2226,10 +2245,7 @@ main() {
         YES=1
     fi
     if [ "$DRY_RUN" = 0 ] && [ "$YES" != 1 ] && ! have_tty; then
-        for name in VPN VFS SOIL BOB OPERATOR GEODE ENROLL; do
-            eval "value=\${$name}"
-            [ "$value" = ask ] && die "no terminal for prompts; pass --yes or set --vpn/--no-vpn, --vfs/--no-vfs, --soil/--no-soil, --bob/--no-bob, --operator/--no-operator, --geode/--no-geode, and --enroll/--no-enroll"
-        done
+        resolve_owner_defaults
     fi
     preflight
     say "Mycelium installer"
