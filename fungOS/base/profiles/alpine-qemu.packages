@@ -1,0 +1,26 @@
+# apk packages for the pinned Alpine QEMU profile (v3.25).
+# Base system and supervision
+alpine-base
+openrc
+busybox
+# Kernel and bootloader
+linux-virt
+grub-efi
+efibootmgr
+mkinitfs
+# Filesystems and partitioning
+e2fsprogs
+e2fsprogs-extra
+dosfstools
+util-linux
+blkid
+# Network and remote access
+ifupdown-ng
+ifupdown-ng-iproute2
+iproute2
+openssh
+openssh-client
+ca-certificates
+curl
+# Diagnostics used by the boot receipt
+procps

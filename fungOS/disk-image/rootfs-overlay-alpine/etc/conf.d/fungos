@@ -1,0 +1,6 @@
+# fungOS Alpine profile defaults. Overridable per image.
+FUNGOS_STATE_LABEL="FUNGOS-STATE"
+FUNGOS_IROH_TUN_IFACE="iroh0"
+FUNGOS_IROH_OVERLAY="100.64.0.0/10"
+FUNGOS_VFS_ROOT="/var/lib/fungos/vfs"
+FUNGOS_VFS_PROJECTION="/home/fungos/skills"

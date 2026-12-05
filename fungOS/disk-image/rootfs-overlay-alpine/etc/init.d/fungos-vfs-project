@@ -1,0 +1,17 @@
+#!/sbin/openrc-run
+description="Materialize the projected skills workspace from the local VFS root"
+depend() { after fungos-state localmount; }
+start() {
+	. /etc/conf.d/fungos
+	if [ ! -d "$FUNGOS_VFS_ROOT/.vfs-state" ]; then
+		ewarn "vfs projection inactive: no local VFS root at $FUNGOS_VFS_ROOT"
+		return 0
+	fi
+	# A projected, materialized workspace: never mount the CAS over /home.
+	mkdir -p "$FUNGOS_VFS_PROJECTION"
+	if /usr/local/bin/fungos-vfs --root "$FUNGOS_VFS_ROOT" export "" "$FUNGOS_VFS_PROJECTION"; then
+		einfo "projected VFS into $FUNGOS_VFS_PROJECTION"
+	else
+		eerror "VFS projection failed"; return 1
+	fi
+}

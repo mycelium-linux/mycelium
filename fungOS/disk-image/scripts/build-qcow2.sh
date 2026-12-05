@@ -22,6 +22,8 @@ set -eu
 
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 overlay="$script_dir/rootfs-overlay"
+state_size=
+esp_size=512MiB
 
 base=
 components=
@@ -41,6 +43,9 @@ while [ $# -gt 0 ]; do
     --components) components=$2; shift 2 ;;
     --out) out=$2; shift 2 ;;
     --size) size=$2; shift 2 ;;
+    --state-size) state_size=$2; shift 2 ;;
+    --esp-size) esp_size=$2; shift 2 ;;
+    --overlay) overlay=$2; shift 2 ;;
     --name) name=$2; shift 2 ;;
     --no-serial) serial_args="console=tty0"; shift ;;
     -h|--help) usage ;;
@@ -103,9 +108,11 @@ else
   say "  loam absent (recorded in /usr/lib/fungos/disk-image.json)"
 fi
 
-say "applying disk-image overlay"
+say "applying disk-image overlay: $overlay"
 cp -a "$overlay/." "$rootfs/"
 
+# systemd-backed overlays only; OpenRC overlays carry their own runlevels.
+if [ -d "$overlay/etc/systemd" ]; then
 # systemd wants the units enabled by symlink; the overlay ships unit files only.
 enable() {
   unit=$1
@@ -117,8 +124,9 @@ enable fungos-boot-receipt.service multi-user.target
 enable unibus-hub.service multi-user.target
 # mycelium.service is installed but deliberately not enabled: an unenrolled
 # peer is inert, and enabling it would only produce a restart loop.
-install -m 0644 "$script_dir/rootfs-overlay/etc/systemd/system/mycelium.service" \
+install -m 0644 "$overlay/etc/systemd/system/mycelium.service" \
   "$rootfs/etc/systemd/system/mycelium.service"
+fi
 
 # No baked identity or credentials: the base build already empties machine-id
 # and removes ssh host keys; assert it here so the image cannot regress.
@@ -155,14 +163,35 @@ cat "$rootfs/usr/lib/fungos/disk-image.json"
 
 say "partitioning $raw ($size)"
 truncate -s "$size" "$raw"
-parted -s "$raw" mklabel gpt \
-  mkpart ESP fat32 1MiB 513MiB \
-  set 1 esp on \
-  mkpart root ext4 513MiB 100%
+to_bytes() { printf '%s' "$1" | sed 's/MiB$/M/; s/GiB$/G/; s/KiB$/K/'; }
+esp_end=$(( 1 + $(numfmt --from=iec "$(to_bytes "$esp_size")") / 1048576 ))
+if [ -n "$state_size" ]; then
+  size_mb=$(( $(numfmt --from=iec "$(to_bytes "$size")") / 1048576 ))
+  state_mb=$(( $(numfmt --from=iec "$(to_bytes "$state_size")") / 1048576 ))
+  root_end=$(( size_mb - state_mb ))
+  [ "$root_end" -gt $(( esp_end + 64 )) ] || { echo "state partition leaves no root space" >&2; exit 1; }
+  parted -s "$raw" mklabel gpt \
+    mkpart ESP fat32 1MiB "${esp_end}MiB" \
+    set 1 esp on \
+    mkpart root ext4 "${esp_end}MiB" "${root_end}MiB" \
+    mkpart state ext4 "${root_end}MiB" 100%
+else
+  parted -s "$raw" mklabel gpt \
+    mkpart ESP fat32 1MiB "${esp_end}MiB" \
+    set 1 esp on \
+    mkpart root ext4 "${esp_end}MiB" 100%
+fi
 loop=$(losetup --find --show --partscan "$raw")
 p1="${loop}p1"
 p2="${loop}p2"
 [ -b "$p1" ] && [ -b "$p2" ] || { echo "loop partition scan failed" >&2; exit 1; }
+p3=
+state_label=FUNGOS-STATE
+if [ -n "$state_size" ]; then
+  p3="${loop}p3"
+  [ -b "$p3" ] || { echo "no state partition" >&2; exit 1; }
+  mkfs.ext4 -q -F -L "$state_label" "$p3"
+fi
 mkfs.vfat -F 32 -n "$esp_label" "$p1" >/dev/null
 mkfs.ext4 -q -F -L "$root_label" -U "$root_uuid" "$p2"
 
@@ -172,14 +201,29 @@ mount "$p2" "$mnt"
 tar --numeric-owner -xpf "$base" -C "$mnt"
 cp -a "$rootfs/." "$mnt/"
 
+if [ -n "$p3" ]; then
+  say "populating persistent state partition"
+  mnt_state="$work/state"
+  mkdir -p "$mnt_state"
+  mount "$p3" "$mnt_state"
+  mkfs_state_label=$([ -n "${FUNGOS_STATE_LABEL:-}" ] && echo "$FUNGOS_STATE_LABEL" || echo "FUNGOS-STATE")
+  for d in etc var home; do
+    if [ -d "$mnt/$d" ]; then cp -a "$mnt/$d" "$mnt_state/$d"; else mkdir -p "$mnt_state/$d"; fi
+  done
+  : > "$mnt_state/.fungos-state"
+  umount "$mnt_state"
+fi
+
 say "installing EFI bootloader"
 mkdir -p "$mnt/boot/efi"
 mount "$p1" "$mnt/boot/efi"
 for d in dev proc sys; do mount --bind "/$d" "$mnt/$d"; done
 
-initrd=$(ls "$mnt"/boot/initrd.img-* | head -1)
+initrd=$(ls "$mnt"/boot/initrd.img-* 2>/dev/null | head -1)
+[ -n "$initrd" ] || initrd=$(ls "$mnt"/boot/initramfs-* 2>/dev/null | head -1)
 [ -f "$initrd" ] || { echo "no initramfs in base tar" >&2; exit 1; }
 
+if [ -n "$p3" ]; then root_mode=ro; extra_cmdline=""; else root_mode=rw; extra_cmdline="systemd.journald.forward_to_console=1 rd.neednet=0"; fi
 cat > "$mnt/boot/grub/grub.cfg" <<EOF
 set timeout=0
 set default=0
@@ -188,8 +232,8 @@ terminal_input serial console
 terminal_output serial console
 
 menuentry 'fungOS' {
-  linux /boot/vmlinuz-$kver root=UUID=$root_uuid rw $serial_args \
-    systemd.journald.forward_to_console=1 rd.neednet=0
+  linux /boot/vmlinuz-$kver root=UUID=$root_uuid $root_mode rootfstype=ext4 $serial_args \
+    ${extra_cmdline}
   initrd /boot/$(basename "$initrd")
 }
 EOF
@@ -206,8 +250,8 @@ terminal_input serial console
 terminal_output serial console
 
 menuentry 'fungOS' {
-  linux /boot/vmlinuz-$kver root=UUID=$root_uuid rw $serial_args \
-    systemd.journald.forward_to_console=1 rd.neednet=0
+  linux /boot/vmlinuz-$kver root=UUID=$root_uuid $root_mode rootfstype=ext4 $serial_args \
+    ${extra_cmdline}
   initrd /boot/$(basename "$initrd")
 }
 EOF

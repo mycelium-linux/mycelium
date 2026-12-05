@@ -100,3 +100,39 @@ keys, and that the peer is **not** enrolled.
    `mycelium setup` flow.
 4. No ISO or raw image: the existing builders do not produce them; this script
    emits qcow2 only (`qemu-img convert` can produce raw on request).
+
+## Alpine profile (pinned)
+
+`fungOS/base/scripts/build-alpine.sh` is a second **bootstrap backend** for the
+same base profile set (the Debian backend stays in `build.sh`); both feed the
+same disk-image assembly. Nothing is forked: the Alpine kernel, OpenRC, GRUB
+and package set are pinned in `fungOS/base/config/alpine.env` and
+`fungOS/base/profiles/alpine-qemu.packages`.
+
+```sh
+cd fungOS/base
+sudo env OUT_DIR=... WORK_DIR=... ./scripts/build-alpine.sh amd64
+cd ../disk-image
+sudo ./scripts/build-qcow2.sh --base .../fungos-alpine-amd64.tar \
+  --components ... --overlay "$PWD/rootfs-overlay-alpine" \
+  --state-size 512M --esp-size 96MiB --size 2G --out .../fungos-alpine.qcow2
+./scripts/smoke-test-alpine.sh .../fungos-alpine.qcow2
+./scripts/smoke-test-alpine.sh .../fungos-alpine.qcow2 /tmp/rescue.log --rescue
+```
+
+Layout and contract:
+
+- GPT: 96 MiB ESP, ext4 root (kernel mounts it **read-only**), ext4 state
+  labelled `FUNGOS-STATE`.
+- `/etc`, `/var`, `/home` are bind mounts from the state partition, so the base
+  root stays immutable while identity (machine-id, SSH host keys) persists.
+  `fungos-state` re-asserts `ro` on `/` and fails closed if it cannot.
+- **Fail closed**: if the state partition, its marker, or a bind mount is
+  missing — or `fungos.rescue=1` is on the kernel command line — boot stops at
+  `/usr/local/sbin/fungos-rescue` on the serial console. No service starts.
+- **iroh-tun** is configured by default at first boot and activated only after
+  trusted enrollment (`/var/lib/mycelium/pki/node.pem`).
+- **VFS** is projected (materialized) into `/home/fungos/skills` from a local
+  VFS root; the CAS is never mounted over a user workspace.
+- Measured at the fleet-lab budget (384 MiB / 1 vCPU): boot RSS 294 MiB (qemu)
+  vs 444 MiB for the Debian image; image 197 MiB vs 816 MiB.

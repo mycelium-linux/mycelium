@@ -1,0 +1,29 @@
+#!/sbin/openrc-run
+description="Print the fungOS boot receipt on the serial console"
+depend() { after fungos-state localmount sshd; }
+start() {
+	say() { printf 'FUNGOS_BOOT %s\n' "$*" >/dev/console 2>/dev/null || printf 'FUNGOS_BOOT %s\n' "$*"; }
+	say "kernel=$(uname -r) alpine=$(cat /etc/alpine-release 2>/dev/null)"
+	say "openrc=$(openrc --version 2>/dev/null | head -1)"
+	say "root_options=$(findmnt -no OPTIONS /)"
+	say "state_mounted=$(findmnt -no TARGET /state >/dev/null 2>&1 && echo yes || echo no)"
+	say "etc_source=$(findmnt -no SOURCE /etc 2>/dev/null)"
+	say "var_source=$(findmnt -no SOURCE /var 2>/dev/null)"
+	for bin in mycelium fungos-vfs unibus-hub loam mush; do
+		if [ -x "/usr/local/bin/$bin" ]; then
+			say "component=$bin present sha256=$(sha256sum "/usr/local/bin/$bin" | cut -d' ' -f1)"
+		else
+			say "component=$bin absent"
+		fi
+	done
+	say "machine_id=$([ -s /etc/machine-id ] && echo generated || echo empty)"
+	say "ssh_host_keys=$(ls /etc/ssh/ssh_host_*_key 2>/dev/null | wc -l | tr -d ' ')"
+	say "mycelium_enrolled=$([ -f /var/lib/mycelium/pki/node.pem ] && echo yes || echo no)"
+	say "mycelium_service=$(rc-service fungos-mycelium status 2>&1 | head -1)"
+	say "iroh_tun_config=$([ -f /var/lib/mycelium/iroh-tun.json ] && echo present || echo absent)"
+	say "iroh_tun_service=$(rc-service fungos-iroh-tun status 2>&1 | head -1)"
+	say "vfs_projection=$([ -d /home/fungos/skills ] && echo materialized || echo inert)"
+	say "mem_used_kb=$(( $(awk '/MemTotal/{t=$2} /MemAvailable/{a=$2} END{print t-a}' /proc/meminfo) ))"
+	say "mem_total_kb=$(awk '/MemTotal/{print $2}' /proc/meminfo)"
+	say "OK"
+}

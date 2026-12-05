@@ -1,0 +1,49 @@
+#!/sbin/openrc-run
+description="Mount the immutable base root and bind persistent state"
+depend() {
+	need root
+	before localmount hostname sshd networking machine-id
+	provide fungos-state
+}
+start() {
+	. /etc/conf.d/fungos
+	if grep -qE '(^| )fungos\.rescue=1( |$)' /proc/cmdline; then
+		ewarn "fungos.rescue=1 on the kernel command line"
+		exec /usr/local/sbin/fungos-rescue "rescue requested"
+	fi
+	mkdir -p /state
+	if ! mount -L "$FUNGOS_STATE_LABEL" /state; then
+		eerror "persistent state partition '$FUNGOS_STATE_LABEL' is missing"
+		exec /usr/local/sbin/fungos-rescue "state partition missing"
+	fi
+	if [ ! -f /state/.fungos-state ]; then
+		eerror "/state has no fungos state marker; refusing to continue"
+		exec /usr/local/sbin/fungos-rescue "state marker missing"
+	fi
+	for d in etc var home; do
+		mkdir -p "/state/$d" "/$d"
+		if ! mount --bind "/state/$d" "/$d"; then
+			eerror "cannot bind /state/$d onto /$d"
+			exec /usr/local/sbin/fungos-rescue "state bind failed: /$d"
+		fi
+	done
+	# The base root stays read-only; make that explicit and fail closed if it
+	# is writable at runtime.
+	if findmnt -no OPTIONS / | grep -qE '(^|,)rw(,|$)'; then
+		ewarn "root filesystem is writable; remounting read-only"
+		mount -o remount,ro / || exec /usr/local/sbin/fungos-rescue "cannot enforce read-only root"
+	fi
+	# iroh-tun is configured by default, but activation only happens after
+	# trusted enrollment (see /etc/init.d/fungos-iroh-tun).
+	mkdir -p /var/lib/mycelium
+	if [ ! -f /var/lib/mycelium/iroh-tun.json ] && [ -x /usr/local/bin/mycelium ]; then
+		MYCELIUM_HOME=/var/lib/mycelium /usr/local/bin/mycelium iroh-tun config \
+			--tun "$FUNGOS_IROH_TUN_IFACE" --overlay "$FUNGOS_IROH_OVERLAY" --write \
+			|| ewarn "could not write the default iroh-tun configuration"
+	fi
+	einfo "state mounted; base root is read-only"
+}
+stop() {
+	for d in home var etc; do umount "/$d" 2>/dev/null || true; done
+	umount /state 2>/dev/null || true
+}

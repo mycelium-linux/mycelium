@@ -1,0 +1,15 @@
+#!/sbin/openrc-run
+description="fungOS Mycelium peer (inert until enrolled)"
+depend() { need net; after fungos-state firewall; }
+start_pre() {
+	if [ ! -f /var/lib/mycelium/node.env ] || [ ! -f /var/lib/mycelium/pki/node-key.pem ]; then
+		ewarn "mycelium inactive: peer is not enrolled (no node.env/pki)"
+		return 1
+	fi
+}
+command="/usr/local/bin/mycelium"
+command_args="_serve"
+command_background=true
+pidfile="/run/mycelium.pid"
+export MYCELIUM_HOME="/var/lib/mycelium"
+export MYCELIUM_NO_AUTOSTART="1"

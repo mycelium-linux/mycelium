@@ -1,0 +1,20 @@
+#!/sbin/openrc-run
+description="fungOS iroh-tun (configured by default, activates only after enrollment)"
+depend() { need net fungos-mycelium; after fungos-state; }
+start_pre() {
+	. /etc/conf.d/fungos
+	if [ ! -f /var/lib/mycelium/pki/node.pem ]; then
+		ewarn "iroh-tun inactive: no trusted enrollment (/var/lib/mycelium/pki/node.pem)"
+		return 1
+	fi
+	if [ ! -f /var/lib/mycelium/iroh-tun.json ]; then
+		einfo "writing default iroh-tun configuration"
+		MYCELIUM_HOME=/var/lib/mycelium /usr/local/bin/mycelium iroh-tun config \
+			--tun "$FUNGOS_IROH_TUN_IFACE" --overlay "$FUNGOS_IROH_OVERLAY" --write || return 1
+	fi
+}
+start() {
+	# Activation is delegated to the peer itself once enrolled; the OpenRC
+	# adapter must not invent an overlay address the fleet did not grant.
+	einfo "iroh-tun configured; activation is gated on enrollment (see mycelium iroh-tun status)"
+}

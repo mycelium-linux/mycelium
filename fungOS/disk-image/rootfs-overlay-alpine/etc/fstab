@@ -1,0 +1,3 @@
+# Root is mounted read-only by the kernel (root=/dev/... ro). Persistent state
+# is mounted and bound by /etc/init.d/fungos-state; see that script.
+tmpfs	/tmp	tmpfs	mode=1777,nosuid,nodev	0 0
