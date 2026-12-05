@@ -1,0 +1,20 @@
+[Unit]
+Description=fungOS local Unibus hub
+ConditionPathExists=/etc/unibus/hub.json
+After=network.target fungos-first-boot-identity.service
+Wants=network.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/unibus-hub /etc/unibus/hub.json
+Restart=on-failure
+RestartSec=2s
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/unibus
+StateDirectory=unibus
+
+[Install]
+WantedBy=multi-user.target

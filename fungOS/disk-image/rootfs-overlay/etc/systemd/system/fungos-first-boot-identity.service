@@ -1,0 +1,20 @@
+[Unit]
+Description=fungOS first-boot identity and local service configuration
+ConditionPathExists=!/etc/fungos/disk-image-id
+After=local-fs.target systemd-machine-id-setup.service
+Before=unibus-hub.service
+Requires=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/fungos-first-boot-identity
+RemainAfterExit=yes
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/etc/unibus /etc/hostname /etc/fungos
+StateDirectory=fungos unibus
+
+[Install]
+WantedBy=multi-user.target

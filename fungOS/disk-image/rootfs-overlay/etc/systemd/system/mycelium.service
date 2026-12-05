@@ -1,0 +1,23 @@
+[Unit]
+Description=fungOS Mycelium peer (inert until enrolled)
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/var/lib/mycelium/node.env
+ConditionPathExists=/var/lib/mycelium/pki/node-key.pem
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/mycelium _serve
+Environment=MYCELIUM_HOME=/var/lib/mycelium
+Environment=MYCELIUM_NO_AUTOSTART=1
+EnvironmentFile=/var/lib/mycelium/node.env
+StateDirectory=mycelium
+StateDirectoryMode=0700
+UMask=0077
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

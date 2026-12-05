@@ -1,0 +1,15 @@
+[Unit]
+Description=fungOS boot receipt on the serial console
+After=fungos-first-boot-identity.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/fungos-boot-receipt
+RemainAfterExit=yes
+StandardOutput=journal+console
+NoNewPrivileges=true
+PrivateTmp=yes
+ProtectHome=yes
+
+[Install]
+WantedBy=multi-user.target
