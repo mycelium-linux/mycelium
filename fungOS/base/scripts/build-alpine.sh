@@ -15,7 +15,15 @@ base_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 # shellcheck source=/dev/null
 . "$base_dir/config/alpine.env"
 
-arch=${1:-amd64}
+optional=
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --optional) [ -n "${2:-}" ] || { echo "--optional needs a file" >&2; exit 2; }; optional="$optional $2"; shift 2 ;;
+    amd64|arm64) arch=$1; shift ;;
+    *) echo "usage: $0 {amd64|arm64} [--optional PACKAGES]" >&2; exit 2 ;;
+  esac
+done
+arch=${arch:-amd64}
 case "$arch" in
   amd64) alpine_arch=x86_64 ;;
   arm64) alpine_arch=aarch64 ;;
@@ -43,6 +51,12 @@ mkdir -p "$rootfs"
 tar -xzf "$mini" -C "$rootfs"
 
 sed -e 's/[[:space:]]*#.*$//' -e '/^[[:space:]]*$/d' "$packages_file" > "$work_dir/packages"
+# Optional profiles are opt-in and never part of the headless gate.
+for opt in $optional; do
+  [ -f "$opt" ] || { echo "optional profile not found: $opt" >&2; exit 1; }
+  sed -e 's/[[:space:]]*#.*$//' -e '/^[[:space:]]*$/d' "$opt" >> "$work_dir/packages"
+done
+LC_ALL=C sort -u "$work_dir/packages" -o "$work_dir/packages"
 packages=$(paste -sd' ' "$work_dir/packages")
 printf '%s\n%s\n' "https://$ALPINE_MIRROR_HOST/$ALPINE_BRANCH/main" \
   "https://$ALPINE_MIRROR_HOST/$ALPINE_BRANCH/community" > "$rootfs/etc/apk/repositories"

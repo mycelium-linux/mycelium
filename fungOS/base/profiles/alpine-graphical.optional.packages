@@ -1,0 +1,9 @@
+# OPTIONAL graphical profile. Never part of the headless image.
+# The compositor is the existing Canvas provider (external binary, not built or
+# replaced here); these are only the host pieces it needs.
+mesa-dri-gallium
+seatd
+libinput
+libdrm
+eudev
+ttf-dejavu

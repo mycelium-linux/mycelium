@@ -1,0 +1,16 @@
+#!/sbin/openrc-run
+# OPTIONAL existing Canvas compositor. Not enabled by default; never a
+# replacement compositor. Ships inert in the headless image.
+description="fungOS Canvas compositor (optional, external provider)"
+depend() { need localmount seatd; after fungos-state fungos-radio; }
+start_pre() {
+	if [ ! -f /etc/fungos/canvas.enabled ]; then
+		einfo "canvas disabled (no /etc/fungos/canvas.enabled)"; return 1
+	fi
+	if [ ! -x /usr/local/bin/canvas-linux ]; then
+		ewarn "canvas provider not installed (/usr/local/bin/canvas-linux)"; return 1
+	fi
+}
+command="/usr/local/bin/canvas-linux"
+command_background=true
+pidfile="/run/fungos-canvas.pid"

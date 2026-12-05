@@ -1,0 +1,25 @@
+#!/sbin/openrc-run
+# OPTIONAL radio host adapters for the existing soil:net (WiFi) and soil:ble
+# (BLE) WITs. Hosts only: the providers are external, and no WIT is redefined.
+description="fungOS WiFi/BLE host providers (optional)"
+depend() { need localmount; after fungos-state; }
+start_pre() {
+	if [ ! -f /etc/fungos/radio.enabled ]; then
+		einfo "radio disabled (no /etc/fungos/radio.enabled)"; return 1
+	fi
+	[ -x /usr/sbin/wpa_supplicant ] || [ -x /usr/bin/bluetoothctl ] || {
+		ewarn "no WiFi/BLE host tools installed (optional alpine-radio profile)"; return 1; }
+}
+start() {
+	if [ -x /usr/sbin/wpa_supplicant ] && [ -f /etc/fungos/wifi.enabled ]; then
+		rc-service wpa_supplicant start || return 1
+	fi
+	if [ -x /usr/bin/bluetoothctl ] && [ -f /etc/fungos/ble.enabled ]; then
+		rc-service bluetooth start || return 1
+	fi
+	einfo "radio hosts started (providers are external WIT implementations)"
+}
+stop() {
+	rc-service bluetooth stop 2>/dev/null || true
+	rc-service wpa_supplicant stop 2>/dev/null || true
+}

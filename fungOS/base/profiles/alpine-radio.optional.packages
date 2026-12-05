@@ -1,0 +1,9 @@
+# OPTIONAL radio profile (WiFi + BLE). Never part of the headless image.
+# Host side of the existing soil:net and soil:ble WITs; providers are external.
+dbus
+bluez
+wpa_supplicant
+wpa_supplicant-openrc
+iw
+rfkill
+linux-firmware-none

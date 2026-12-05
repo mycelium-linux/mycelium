@@ -1,0 +1,213 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://mycelium-linux.example/fungos/hardware/capability-manifest.schema.json",
+  "title": "fungOS hardware capability manifest",
+  "description": "One manifest shape shared by the Alpine image and the S22 Buildroot image. It describes what the image can do, not what it is allowed to do: identity, grants and permissions live in Mycelium/Unibus, never here.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "profile",
+    "architecture",
+    "display",
+    "radios",
+    "provenance"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "profile": {
+      "type": "string",
+      "minLength": 1
+    },
+    "architecture": {
+      "enum": [
+        "amd64",
+        "arm64"
+      ]
+    },
+    "display": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "headless"
+      ],
+      "properties": {
+        "headless": {
+          "type": "boolean"
+        },
+        "compositor": {
+          "description": "Optional existing Canvas compositor. Never a replacement, never bundled by default.",
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "provider",
+                "optional",
+                "available"
+              ],
+              "properties": {
+                "provider": {
+                  "type": "string"
+                },
+                "optional": {
+                  "const": true
+                },
+                "available": {
+                  "type": "boolean"
+                },
+                "binary_sha256": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                },
+                "runtime": {
+                  "type": "string",
+                  "description": "e.g. musl-static, glibc-2.39+gcompat; empty when not runnable"
+                },
+                "configuration": {
+                  "type": "string"
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "radios": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "wifi": {
+          "$ref": "#/$defs/provider"
+        },
+        "ble": {
+          "$ref": "#/$defs/provider"
+        }
+      }
+    },
+    "kernel": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "modules": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "uniqueItems": true
+        },
+        "firmware": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "uniqueItems": true
+        }
+      }
+    },
+    "packages": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "alpine": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "uniqueItems": true
+        },
+        "buildroot": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "uniqueItems": true
+        }
+      }
+    },
+    "provenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "base_artifact_sha256",
+        "generated_at"
+      ],
+      "properties": {
+        "base_artifact_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "generated_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "generator": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  "$defs": {
+    "provider": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "wit",
+        "available"
+      ],
+      "properties": {
+        "wit": {
+          "description": "Existing WIT this provider implements. Referenced by hash; never copied or redefined here.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "package",
+            "version",
+            "sha256",
+            "source_path"
+          ],
+          "properties": {
+            "package": {
+              "type": "string"
+            },
+            "version": {
+              "type": "string"
+            },
+            "sha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "source_path": {
+              "type": "string"
+            }
+          }
+        },
+        "host_binary": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "host_packages": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "uniqueItems": true
+        },
+        "available": {
+          "type": "boolean"
+        },
+        "host_tooling": {
+          "type": "boolean",
+          "description": "Host drivers/tools for this radio are installed, independent of whether a WIT provider exists."
+        }
+      }
+    }
+  }
+}
