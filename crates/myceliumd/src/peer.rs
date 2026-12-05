@@ -113,6 +113,8 @@ pub struct Mesh {
     /// scan that changes nothing then costs nothing.
     last_topology_digest: Mutex<Option<String>>,
     allowed_origins: Option<BTreeSet<String>>,
+    fleet_id: Option<String>,
+    minimum_fleet_membership_generation: u64,
     authority_roots: BTreeSet<String>,
     trusted_release_keys: BTreeSet<String>,
     trusted_access_keys: BTreeSet<String>,
@@ -208,6 +210,8 @@ impl Mesh {
             observations: Mutex::new(BTreeMap::new()),
             last_topology_digest: Mutex::new(None),
             allowed_origins: None,
+            fleet_id: None,
+            minimum_fleet_membership_generation: 1,
             authority_roots: BTreeSet::new(),
             trusted_release_keys: BTreeSet::new(),
             trusted_access_keys: BTreeSet::new(),
@@ -274,6 +278,13 @@ impl Mesh {
                 .map(str::to_owned)
                 .collect::<BTreeSet<_>>()
         });
+        let fleet_id = std::env::var("MYCELIUM_FLEET_ID")
+            .ok()
+            .filter(|value| !value.trim().is_empty());
+        let minimum_fleet_membership_generation = std::env::var("MYCELIUM_FLEET_MIN_GENERATION")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(1);
         let authority_roots = csv_set("MYCELIUM_AUTHORITY_KEYS");
         let trusted_release_keys = csv_set("MYCELIUM_RELEASE_KEYS");
         let trusted_access_keys = csv_set("MYCELIUM_ACCESS_KEYS");
@@ -285,6 +296,8 @@ impl Mesh {
                     values,
                     &hello.node_id,
                     allowed_origins.as_ref(),
+                    fleet_id.as_deref(),
+                    minimum_fleet_membership_generation,
                     &authority_roots,
                     &trusted_access_keys,
                     &trusted_release_keys,
@@ -321,6 +334,8 @@ impl Mesh {
             observations: Mutex::new(observations),
             last_topology_digest: Mutex::new(None),
             allowed_origins,
+            fleet_id,
+            minimum_fleet_membership_generation,
             authority_roots,
             trusted_release_keys,
             trusted_access_keys,
@@ -460,6 +475,7 @@ impl Mesh {
                 PeerEvent::Health(health) => view.health = Some(health.clone()),
                 PeerEvent::Topology(_) => {}
                 PeerEvent::Release(_) => {}
+                PeerEvent::UpdateAnnouncement(_) => {}
                 PeerEvent::Package(_) => {}
                 PeerEvent::Authority(_) => {}
                 PeerEvent::Endpoint(endpoint) => endpoints.push(endpoint.clone()),
@@ -496,8 +512,26 @@ impl Mesh {
         observations
             .values()
             .filter_map(|envelope| match &envelope.event {
-                PeerEvent::Release(release) if resolver.release(&release.signer).authorized => {
+                PeerEvent::Release(release)
+                    if self.fleet_id.is_none() && resolver.release(&release.signer).authorized =>
+                {
                     Some(release.clone())
+                }
+                PeerEvent::UpdateAnnouncement(announcement)
+                    if self.fleet_id.as_deref().is_some_and(|fleet| {
+                        announcement
+                            .verify_for_peer_fleet(
+                                &envelope.origin,
+                                fleet,
+                                &self.authority_roots,
+                                &[],
+                                self.minimum_fleet_membership_generation,
+                                now(),
+                            )
+                            .is_ok()
+                    }) && resolver.release(&announcement.signer).authorized =>
+                {
+                    Some(announcement.release.clone())
                 }
                 _ => None,
             })
@@ -995,6 +1029,84 @@ impl Mesh {
         self.publish(PeerEvent::Release(release)).await
     }
 
+    pub async fn publish_update_announcement(
+        &self,
+        announcement: mycelium_peer_protocol::UpdateAnnouncement,
+    ) -> Result<(), AnyError> {
+        let decision = self.authorize_release(&announcement.signer).await;
+        if !decision.authorized {
+            return Err(format!("release signer is unauthorized: {}", decision.reason).into());
+        }
+        let fleet = self
+            .fleet_id
+            .as_deref()
+            .ok_or("MYCELIUM_FLEET_ID is required to announce an update")?;
+        announcement
+            .verify_for_peer_fleet(
+                &self.hello.node_id,
+                fleet,
+                &self.authority_roots,
+                &[],
+                self.minimum_fleet_membership_generation,
+                now(),
+            )
+            .map_err(|error| format!("update announcement: {error}"))?;
+        self.publish(PeerEvent::UpdateAnnouncement(announcement))
+            .await
+    }
+
+    /// Existing publisher path, plus an optional signed fleet announcement.
+    /// The legacy `Release` event is still published so older peers keep
+    /// working; new peers admit the announcement only after checking the
+    /// signed membership of this gossip key.
+    pub async fn publish_artifact_with_announcement(
+        &self,
+        binary: &Path,
+        signing_key: &Path,
+        version: String,
+        channel: String,
+        target: Option<String>,
+        fleet_id: String,
+        membership: &Path,
+        sequence: Option<u64>,
+    ) -> Result<ReleaseManifest, AnyError> {
+        // Validate announcement inputs before publishing the legacy release,
+        // so a bad membership cannot leave a half-published update.
+        let bytes = std::fs::read(binary)?;
+        let membership: mycelium_peer_protocol::identity::IdentityRecord =
+            serde_json::from_slice(&std::fs::read(membership)?)?;
+        if membership.fleet_id != fleet_id {
+            return Err("fleet membership names a different fleet".into());
+        }
+        let key_bytes = std::fs::read(signing_key)?;
+        let key = SigningKey::from_bytes(
+            key_bytes
+                .as_slice()
+                .try_into()
+                .map_err(|_| "release signing key must be exactly 32 bytes")?,
+        );
+        let fleet = self
+            .fleet_id
+            .as_deref()
+            .ok_or("MYCELIUM_FLEET_ID is required to announce an update")?;
+        if fleet != fleet_id {
+            return Err("announcement fleet differs from this daemon's fleet".into());
+        }
+        let release = self
+            .publish_artifact(binary, signing_key, version, channel, target)
+            .await?;
+        let announcement = mycelium_peer_protocol::UpdateAnnouncement::sign(
+            &key,
+            fleet_id,
+            sequence.unwrap_or_else(now),
+            membership,
+            release.clone(),
+            &bytes,
+        )?;
+        self.publish_update_announcement(announcement).await?;
+        Ok(release)
+    }
+
     pub async fn publish_package_artifact(
         &self,
         binary: &Path,
@@ -1337,7 +1449,13 @@ impl Mesh {
                 records.iter(),
                 now(),
             );
-            let event_authorized = event_is_authorized(&envelope, &self.authority_roots, &resolver);
+            let event_authorized = event_is_authorized(
+                &envelope,
+                self.fleet_id.as_deref(),
+                self.minimum_fleet_membership_generation,
+                &self.authority_roots,
+                &resolver,
+            );
             if !authorized
                 || !event_authorized
                 || envelope.verify().is_err()
@@ -1348,7 +1466,7 @@ impl Mesh {
             let key = event_key(&envelope);
             let replace = observations
                 .get(&key)
-                .map(|current| envelope.sequence > current.sequence)
+                .map(|current| event_supersedes(&envelope, current))
                 .unwrap_or(true);
             if replace {
                 credential_response |=
@@ -1925,6 +2043,8 @@ fn validated_observations(
     envelopes: Vec<SignedEnvelope>,
     local_node_id: &str,
     allowed_origins: Option<&BTreeSet<String>>,
+    local_fleet: Option<&str>,
+    minimum_fleet_membership_generation: u64,
     authority_roots: &BTreeSet<String>,
     legacy_access: &BTreeSet<String>,
     legacy_release: &BTreeSet<String>,
@@ -1951,8 +2071,21 @@ fn validated_observations(
             records.iter(),
             now(),
         );
-        if event_is_authorized(&envelope, authority_roots, &resolver) {
-            accepted.insert(event_key(&envelope), envelope);
+        if event_is_authorized(
+            &envelope,
+            local_fleet,
+            minimum_fleet_membership_generation,
+            authority_roots,
+            &resolver,
+        ) {
+            let key = event_key(&envelope);
+            let replace = accepted
+                .get(&key)
+                .map(|current| event_supersedes(&envelope, current))
+                .unwrap_or(true);
+            if replace {
+                accepted.insert(key, envelope);
+            }
         }
     }
     accepted
@@ -1970,6 +2103,8 @@ fn authority_records_from(observations: &BTreeMap<String, SignedEnvelope>) -> Ve
 
 fn event_is_authorized(
     envelope: &SignedEnvelope,
+    local_fleet: Option<&str>,
+    minimum_fleet_membership_generation: u64,
     authority_roots: &BTreeSet<String>,
     resolver: &crate::authority::AuthorityResolver<'_>,
 ) -> bool {
@@ -1996,7 +2131,28 @@ fn event_is_authorized(
                 })
         }
         PeerEvent::Release(release) => {
-            release.verify().is_ok() && resolver.release(&release.signer).authorized
+            // A fleet-enabled daemon accepts update authority only through a
+            // fleet-bound announcement. Legacy manifests remain for hosts that
+            // have not opted into a fleet identity yet.
+            local_fleet.is_none()
+                && release.verify().is_ok()
+                && resolver.release(&release.signer).authorized
+        }
+        PeerEvent::UpdateAnnouncement(announcement) => {
+            let Some(fleet) = local_fleet else {
+                return false;
+            };
+            announcement
+                .verify_for_peer_fleet(
+                    &envelope.origin,
+                    fleet,
+                    authority_roots,
+                    &[],
+                    minimum_fleet_membership_generation,
+                    now(),
+                )
+                .is_ok()
+                && resolver.release(&announcement.signer).authorized
         }
         PeerEvent::Package(package) => {
             package.verify().is_ok() && resolver.package(package).authorized
@@ -2048,6 +2204,19 @@ fn event_is_authorized(
     }
 }
 
+/// A later signed announcement supersedes an earlier one for the same
+/// `(fleet, channel, target, signer)`. Envelope sequence is only the fallback
+/// for the legacy release event; it must not let an older announcement win.
+fn event_supersedes(incoming: &SignedEnvelope, current: &SignedEnvelope) -> bool {
+    match (&incoming.event, &current.event) {
+        (PeerEvent::UpdateAnnouncement(next), PeerEvent::UpdateAnnouncement(previous)) => {
+            next.sequence > previous.sequence
+                || (next.sequence == previous.sequence && incoming.sequence > current.sequence)
+        }
+        _ => incoming.sequence > current.sequence,
+    }
+}
+
 fn event_key(envelope: &SignedEnvelope) -> String {
     match &envelope.event {
         PeerEvent::SyncHints(_) => format!("{}:sync-hints", envelope.origin),
@@ -2057,6 +2226,13 @@ fn event_key(envelope: &SignedEnvelope) -> String {
         PeerEvent::Release(release) => format!(
             "{}:release:{}:{}",
             envelope.origin, release.channel, release.target
+        ),
+        PeerEvent::UpdateAnnouncement(announcement) => format!(
+            "update-announcement:{}:{}:{}:{}",
+            announcement.fleet_id,
+            announcement.release.channel,
+            announcement.release.target,
+            announcement.signer
         ),
         PeerEvent::Package(package) => format!(
             "{}:package:{}:{}:{}",
@@ -2107,6 +2283,7 @@ fn event_origin_matches(envelope: &SignedEnvelope) -> bool {
         PeerEvent::Health(_)
         | PeerEvent::Topology(_)
         | PeerEvent::Release(_)
+        | PeerEvent::UpdateAnnouncement(_)
         | PeerEvent::Package(_)
         | PeerEvent::Authority(_)
         | PeerEvent::Access(_) => true,
@@ -3338,8 +3515,8 @@ mod tests {
         assert!(!event_origin_matches(&forged));
         let empty = BTreeSet::new();
         let resolver = crate::authority::AuthorityResolver::new(&empty, &empty, &empty, [], 100);
-        assert!(event_is_authorized(&first, &empty, &resolver));
-        assert!(!event_is_authorized(&forged, &empty, &resolver));
+        assert!(event_is_authorized(&first, None, 1, &empty, &resolver));
+        assert!(!event_is_authorized(&forged, None, 1, &empty, &resolver));
         let delivery = mycelium_peer_protocol::SshRenewalDelivery {
             node_id: first.origin.clone(),
             response: mycelium_peer_protocol::SshRenewalResponse {
@@ -3357,8 +3534,261 @@ mod tests {
                 PeerEvent::SshCredentialResponses(vec![delivery.clone(); count]),
             )
             .unwrap();
-            assert_eq!(event_is_authorized(&envelope, &empty, &resolver), allowed);
+            assert_eq!(
+                event_is_authorized(&envelope, None, 1, &empty, &resolver),
+                allowed
+            );
         }
+    }
+
+    #[test]
+    fn update_announcement_is_gossiped_duplicate_safe_and_fail_closed() {
+        let authority = SigningKey::from_bytes(&[40; 32]);
+        let peer = SigningKey::from_bytes(&[41; 32]);
+        let key = SigningKey::from_bytes(&[42; 32]);
+        let membership = mycelium_peer_protocol::identity::IdentityRecord::sign(
+            &authority,
+            "fpl".into(),
+            mycelium_peer_protocol::identity::IdentityStatement::Membership {
+                credential_id: "membership".into(),
+                peer_id: encode_hex(peer.verifying_key().as_bytes()),
+                generation: 1,
+                not_before: 0,
+                not_after: u64::MAX,
+            },
+        )
+        .unwrap();
+        let artifact = b"release-bytes";
+        let release = ReleaseManifest::sign(
+            &key,
+            "1.2.3".into(),
+            "canary".into(),
+            "x86_64-unknown-linux-musl".into(),
+            artifact,
+        )
+        .unwrap();
+        let announcement = mycelium_peer_protocol::UpdateAnnouncement::sign(
+            &key,
+            "fpl".into(),
+            7,
+            membership,
+            release,
+            artifact,
+        )
+        .unwrap();
+        let node = encode_hex(peer.verifying_key().as_bytes());
+        let first = SignedEnvelope::sign(
+            &peer,
+            1,
+            100,
+            PeerEvent::UpdateAnnouncement(announcement.clone()),
+        )
+        .unwrap();
+        let second =
+            SignedEnvelope::sign(&peer, 2, 101, PeerEvent::UpdateAnnouncement(announcement))
+                .unwrap();
+        assert_eq!(event_key(&first), event_key(&second));
+        assert!(event_origin_matches(&first));
+        let issuers = BTreeSet::from([encode_hex(authority.verifying_key().as_bytes())]);
+        let empty = BTreeSet::new();
+        let release_keys = BTreeSet::from([encode_hex(key.verifying_key().as_bytes())]);
+        let resolver =
+            crate::authority::AuthorityResolver::new(&empty, &empty, &release_keys, [], 100);
+        assert!(event_is_authorized(
+            &first,
+            Some("fpl"),
+            1,
+            &issuers,
+            &resolver
+        ));
+        assert!(!event_is_authorized(
+            &first,
+            Some("other"),
+            1,
+            &issuers,
+            &resolver
+        ));
+        assert!(!event_is_authorized(
+            &first,
+            Some("fpl"),
+            1,
+            &BTreeSet::new(),
+            &resolver
+        ));
+
+        let accepted = validated_observations(
+            vec![first.clone(), second.clone(), first.clone()],
+            &node,
+            None,
+            Some("fpl"),
+            1,
+            &issuers,
+            &BTreeSet::new(),
+            &BTreeSet::from([encode_hex(key.verifying_key().as_bytes())]),
+        );
+        assert_eq!(accepted.len(), 1, "duplicate event replaces in place");
+        assert_eq!(accepted.values().next().unwrap().sequence, 2);
+
+        // Reordering must not let an older envelope sequence overwrite the newer one.
+        let reordered = validated_observations(
+            vec![second.clone(), first.clone()],
+            &node,
+            None,
+            Some("fpl"),
+            1,
+            &issuers,
+            &BTreeSet::new(),
+            &BTreeSet::from([encode_hex(key.verifying_key().as_bytes())]),
+        );
+        assert_eq!(reordered.values().next().unwrap().sequence, 2);
+
+        // A peer that was offline receives the retained event on catch-up.
+        let catch_up = validated_observations(
+            vec![second.clone()],
+            &node,
+            None,
+            Some("fpl"),
+            1,
+            &issuers,
+            &BTreeSet::new(),
+            &BTreeSet::from([encode_hex(key.verifying_key().as_bytes())]),
+        );
+        assert_eq!(catch_up.len(), 1);
+
+        // Replay from a different announcing peer: the sequence is the
+        // authority, not the envelope origin, so an older announcement cannot
+        // displace a newer one even when a different member re-gossips it.
+        let other_peer = SigningKey::from_bytes(&[43; 32]);
+        let other_membership = mycelium_peer_protocol::identity::IdentityRecord::sign(
+            &authority,
+            "fpl".into(),
+            mycelium_peer_protocol::identity::IdentityStatement::Membership {
+                credential_id: "membership-other".into(),
+                peer_id: encode_hex(other_peer.verifying_key().as_bytes()),
+                generation: 1,
+                not_before: 0,
+                not_after: u64::MAX,
+            },
+        )
+        .unwrap();
+        let old_release = ReleaseManifest::sign(
+            &key,
+            "1.2.2".into(),
+            "canary".into(),
+            "x86_64-unknown-linux-musl".into(),
+            artifact,
+        )
+        .unwrap();
+        let old_announcement = mycelium_peer_protocol::UpdateAnnouncement::sign(
+            &key,
+            "fpl".into(),
+            6,
+            other_membership,
+            old_release,
+            artifact,
+        )
+        .unwrap();
+        let replayed = SignedEnvelope::sign(
+            &other_peer,
+            1,
+            100,
+            PeerEvent::UpdateAnnouncement(old_announcement),
+        )
+        .unwrap();
+        let replay = validated_observations(
+            vec![second.clone(), replayed],
+            &node,
+            None,
+            Some("fpl"),
+            1,
+            &issuers,
+            &BTreeSet::new(),
+            &BTreeSet::from([encode_hex(key.verifying_key().as_bytes())]),
+        );
+        assert_eq!(replay.values().next().unwrap().sequence, 2);
+        match &replay.values().next().unwrap().event {
+            PeerEvent::UpdateAnnouncement(announcement) => assert_eq!(announcement.sequence, 7),
+            _ => panic!("expected announcement"),
+        }
+
+        // Wrong membership peer: a valid membership for another gossip key
+        // cannot authorize this envelope.
+        let wrong_peer = SignedEnvelope::sign(
+            &peer,
+            3,
+            100,
+            PeerEvent::UpdateAnnouncement(
+                mycelium_peer_protocol::UpdateAnnouncement::sign(
+                    &key,
+                    "fpl".into(),
+                    8,
+                    mycelium_peer_protocol::identity::IdentityRecord::sign(
+                        &authority,
+                        "fpl".into(),
+                        mycelium_peer_protocol::identity::IdentityStatement::Membership {
+                            credential_id: "membership-wrong".into(),
+                            peer_id: encode_hex(other_peer.verifying_key().as_bytes()),
+                            generation: 1,
+                            not_before: 0,
+                            not_after: u64::MAX,
+                        },
+                    )
+                    .unwrap(),
+                    ReleaseManifest::sign(
+                        &key,
+                        "1.2.4".into(),
+                        "canary".into(),
+                        "x86_64-unknown-linux-musl".into(),
+                        artifact,
+                    )
+                    .unwrap(),
+                    artifact,
+                )
+                .unwrap(),
+            ),
+        )
+        .unwrap();
+        assert!(!event_is_authorized(
+            &wrong_peer,
+            Some("fpl"),
+            1,
+            &issuers,
+            &resolver
+        ));
+
+        // Once a daemon has a fleet identity, a legacy signer-only release is
+        // not an update authority even if its signature is valid.
+        let legacy_release = ReleaseManifest::sign(
+            &key,
+            "1.2.5".into(),
+            "canary".into(),
+            "x86_64-unknown-linux-musl".into(),
+            artifact,
+        )
+        .unwrap();
+        let legacy =
+            SignedEnvelope::sign(&peer, 4, 100, PeerEvent::Release(legacy_release)).unwrap();
+        assert!(!event_is_authorized(
+            &legacy,
+            Some("fpl"),
+            1,
+            &issuers,
+            &resolver
+        ));
+        assert!(event_is_authorized(&legacy, None, 1, &issuers, &resolver));
+
+        // Wrong signer: signature may be valid but the release key is not trusted.
+        let untrusted = validated_observations(
+            vec![first],
+            &node,
+            None,
+            Some("fpl"),
+            1,
+            &issuers,
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+        );
+        assert!(untrusted.is_empty());
     }
 
     #[test]
@@ -3436,6 +3866,8 @@ mod tests {
             vec![oversized, hello.clone()],
             &node_id,
             None,
+            None,
+            1,
             &BTreeSet::new(),
             &BTreeSet::new(),
             &BTreeSet::new(),
