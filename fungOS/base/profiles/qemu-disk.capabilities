@@ -1,0 +1,3 @@
+# fungOS QEMU disk image: portable base plus a bootable kernel/EFI stack.
+@base
+disk-image

@@ -1,0 +1,8 @@
+# Bootable disk image support: kernel, initramfs, EFI bootloader, filesystem tools.
+linux-image-amd64
+initramfs-tools
+grub-efi-amd64
+grub-efi-amd64-bin
+dosfstools
+e2fsprogs
+parted

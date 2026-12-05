@@ -1,0 +1,60 @@
+#!/bin/sh
+# First-boot identity for a fungOS QEMU disk image.
+#
+# Runs once per image instance, after systemd has created a fresh machine-id.
+# It never invents fleet identity: no Mycelium certificate, claim, SSH host key
+# or bus token is created here. Those arrive only through enrollment.
+set -eu
+
+[ -s /etc/machine-id ] || { echo "machine-id is empty; refusing to derive identity" >&2; exit 1; }
+short=$(cut -c1-12 /etc/machine-id)
+
+hostname="fungos-$short"
+printf '%s\n' "$hostname" > /etc/hostname
+hostname "$hostname" || true
+
+install -d -m 0755 /etc/unibus
+install -d -m 0700 /var/lib/unibus
+# A local, loopback-only hub. The single node grant is a locally generated
+# token for this machine's own bus access: it is created here, on first boot,
+# and is not a fleet credential and not baked into the image.
+if [ ! -s /etc/unibus/hub.json ]; then
+  [ -s /var/lib/unibus/node.token ] || {
+    (umask 077; head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > /var/lib/unibus/node.token)
+  }
+  chmod 0600 /var/lib/unibus/node.token
+  cat > /etc/unibus/hub.json <<EOF
+{
+  "installation_id": "fungos-$short",
+  "listen": "127.0.0.1:18790",
+  "allow_insecure_lan": false,
+  "routes": [],
+  "nodes": [
+    {
+      "producer_id": "fungos-local",
+      "token_file": "/var/lib/unibus/node.token",
+      "zones": ["default"],
+      "capabilities": ["records.sync"],
+      "publishes": [],
+      "role": "edge"
+    }
+  ]
+}
+EOF
+  chmod 0644 /etc/unibus/hub.json
+fi
+
+install -d -m 0755 /etc/fungos
+{
+  echo "instance_id=$(cat /proc/sys/kernel/random/uuid)"
+  echo "hostname=$hostname"
+  echo "machine_id=$short"
+  echo "created_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+} > /etc/fungos/disk-image-id
+
+echo "fungos-first-boot: hostname=$hostname instance_id=$(cut -d= -f2 /etc/fungos/disk-image-id)"
+
+# Placeholder execution paths reported by the boot receipt.
+if [ -x /usr/local/bin/loam ]; then :; else
+  echo "fungos-first-boot: loam absent from this image" >&2
+fi
