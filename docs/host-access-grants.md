@@ -135,3 +135,12 @@ Titan's canary deployment verified a fresh personal SSH session, managed sudo,
 preserved local-owner sudo/authorized keys and successful systemd timer apply.
 This is a single-host qualification, not a fleet-wide rollout or automatic
 grant renewal claim.
+
+## Fleet-scoped grant migration
+
+Active grants may carry a `fleet:<id>` scope. The host records the fleets it
+observes, rejects a grant carrying more than one fleet scope, and refuses a
+mixed set of legacy (no fleet scope) and fleet-scoped active grants until the
+migration is complete. This is fail-closed: an old grant is not silently
+interpreted as belonging to a new fleet. The plan exposes the observed fleets
+for audit; it does not become a second fleet registry.
