@@ -69,6 +69,68 @@ fn label(value: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// A stable, opaque fleet identifier.
+///
+/// The same fleet ID may appear in many signed records; it is never inferred
+/// from a site, hostname, tailnet or certificate name. Validation is
+/// intentionally identical to other identity labels: bounded ASCII, no
+/// implicit case folding or Unicode normalization.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct FleetId(String);
+
+impl FleetId {
+    pub fn parse(value: impl Into<String>) -> Result<Self, String> {
+        let value = value.into();
+        label(&value)?;
+        Ok(Self(value))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// The scope form used by grants until the grant schema owns a fleet field.
+    pub fn scope(&self) -> String {
+        format!("{FLEET_SCOPE_PREFIX}{}", self.0)
+    }
+}
+
+impl TryFrom<String> for FleetId {
+    type Error = String;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        Self::parse(value)
+    }
+}
+
+impl From<FleetId> for String {
+    fn from(value: FleetId) -> Self {
+        value.0
+    }
+}
+
+impl std::fmt::Display for FleetId {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+pub const FLEET_SCOPE_PREFIX: &str = "fleet:";
+
+/// Build the one canonical fleet scope this credential contract understands.
+pub fn fleet_scope(fleet_id: &str) -> Result<String, String> {
+    FleetId::parse(fleet_id).map(|fleet| fleet.scope())
+}
+
+/// Read a fleet scope, returning `None` for a non-fleet scope.
+pub fn fleet_from_scope(scope: &str) -> Result<Option<FleetId>, String> {
+    let Some(value) = scope.strip_prefix(FLEET_SCOPE_PREFIX) else {
+        return Ok(None);
+    };
+    FleetId::parse(value).map(Some)
+}
+
 fn hex(value: &str, bytes: usize) -> Result<(), String> {
     if value.len() != bytes * 2
         || !value
@@ -205,19 +267,48 @@ pub struct IdentityTrust<'a> {
     pub now: u64,
 }
 
-/// Authenticate the key obtained from the actual Iroh handshake, not from
-/// discovery or an unverified payload. ACL evaluation follows this function.
-pub fn verify_iroh_peer(
+/// Trust state for one fleet in a multi-fleet authentication.
+pub struct FleetTrust<'a> {
+    pub fleet_id: &'a str,
+    pub membership_issuers: &'a BTreeSet<String>,
+    pub revocations: &'a [IdentityRecord],
+    pub minimum_membership_generation: u64,
+    pub minimum_endpoint_generation: u64,
+}
+
+/// Trusted local state for every fleet a peer may present.
+pub struct MultiFleetTrust<'a> {
+    pub fleets: &'a [FleetTrust<'a>],
+    pub now: u64,
+}
+
+/// One fleet's membership and endpoint records. Both records must name the
+/// same fleet; the endpoint key is checked against the real handshake key.
+#[derive(Clone, Copy, Debug)]
+pub struct FleetProof<'a> {
+    pub membership: &'a IdentityRecord,
+    pub endpoint: &'a IdentityRecord,
+}
+
+/// The stable machine identity plus the fleets it authenticated for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VerifiedPeer {
+    pub peer_id: String,
+    pub fleets: BTreeSet<String>,
+}
+
+fn verify_fleet_proof(
     membership: &IdentityRecord,
     endpoint: &IdentityRecord,
     remote_endpoint_key: &str,
-    trust: &IdentityTrust<'_>,
+    fleet: &FleetTrust<'_>,
+    now: u64,
 ) -> Result<String, String> {
     membership.verify_signature()?;
     endpoint.verify_signature()?;
-    if membership.fleet_id != trust.fleet_id
-        || endpoint.fleet_id != trust.fleet_id
-        || !trust.membership_issuers.contains(&membership.signer)
+    if membership.fleet_id != fleet.fleet_id
+        || endpoint.fleet_id != fleet.fleet_id
+        || !fleet.membership_issuers.contains(&membership.signer)
     {
         return Err("untrusted fleet membership issuer or fleet".into());
     }
@@ -248,21 +339,21 @@ pub fn verify_iroh_peer(
     {
         return Err("handshake endpoint does not represent enrolled peer".into());
     }
-    if *generation < trust.minimum_membership_generation
-        || credential.generation < trust.minimum_endpoint_generation
+    if *generation < fleet.minimum_membership_generation
+        || credential.generation < fleet.minimum_endpoint_generation
     {
         return Err("retired identity generation".into());
     }
-    if trust.now < *not_before
-        || trust.now >= *not_after
-        || trust.now < *endpoint_start
-        || trust.now >= credential.valid_until.ok_or("missing endpoint expiry")?
+    if now < *not_before
+        || now >= *not_after
+        || now < *endpoint_start
+        || now >= credential.valid_until.ok_or("missing endpoint expiry")?
     {
         return Err("identity is not currently valid".into());
     }
-    for revocation in trust.revocations {
+    for revocation in fleet.revocations {
         revocation.verify_signature()?;
-        if revocation.fleet_id != trust.fleet_id {
+        if revocation.fleet_id != fleet.fleet_id {
             return Err("revocation belongs to another fleet".into());
         }
         let IdentityStatement::Revoke {
@@ -273,7 +364,7 @@ pub fn verify_iroh_peer(
         else {
             return Err("expected revocation tombstone".into());
         };
-        let authority = trust.membership_issuers.contains(&revocation.signer);
+        let authority = fleet.membership_issuers.contains(&revocation.signer);
         let peer = revocation.signer == *revoked_peer;
         if !authority && !peer {
             return Err("untrusted revocation signer".into());
@@ -281,7 +372,7 @@ pub fn verify_iroh_peer(
         if revoked_peer != peer_id {
             continue;
         }
-        if *revoked_at <= trust.now
+        if *revoked_at <= now
             && ((authority && credential_id == membership_id)
                 || ((authority || peer) && credential_id == endpoint_id))
         {
@@ -289,6 +380,87 @@ pub fn verify_iroh_peer(
         }
     }
     Ok(peer_id.clone())
+}
+
+/// Authenticate the key obtained from the actual Iroh handshake, not from
+/// discovery or an unverified payload. ACL evaluation follows this function.
+pub fn verify_iroh_peer(
+    membership: &IdentityRecord,
+    endpoint: &IdentityRecord,
+    remote_endpoint_key: &str,
+    trust: &IdentityTrust<'_>,
+) -> Result<String, String> {
+    verify_fleet_proof(
+        membership,
+        endpoint,
+        remote_endpoint_key,
+        &FleetTrust {
+            fleet_id: trust.fleet_id,
+            membership_issuers: trust.membership_issuers,
+            revocations: trust.revocations,
+            minimum_membership_generation: trust.minimum_membership_generation,
+            minimum_endpoint_generation: trust.minimum_endpoint_generation,
+        },
+        trust.now,
+    )
+}
+
+/// Authenticate a stable machine across several fleets.
+///
+/// Every presented proof must be valid and every proof must resolve to the
+/// same peer key and handshake endpoint key. An invalid, duplicate, unknown or
+/// revoked fleet rejects the whole proof; a caller must not silently drop a
+/// failing fleet and keep a weaker success.
+pub fn verify_iroh_peer_fleets(
+    proofs: &[FleetProof<'_>],
+    remote_endpoint_key: &str,
+    trust: &MultiFleetTrust<'_>,
+) -> Result<VerifiedPeer, String> {
+    if proofs.is_empty() {
+        return Err("multi-fleet proof is empty".into());
+    }
+    let mut configured = BTreeSet::new();
+    for fleet in trust.fleets {
+        FleetId::parse(fleet.fleet_id)
+            .map_err(|error| format!("invalid trusted fleet: {error}"))?;
+        if !configured.insert(fleet.fleet_id) {
+            return Err("duplicate fleet trust configuration".into());
+        }
+    }
+
+    let mut seen = BTreeSet::new();
+    let mut verified_peer: Option<String> = None;
+    let mut fleets = BTreeSet::new();
+    for proof in proofs {
+        let fleet_id = proof.membership.fleet_id.as_str();
+        if !seen.insert(fleet_id.to_string()) {
+            return Err("duplicate fleet membership proof".into());
+        }
+        let fleet = trust
+            .fleets
+            .iter()
+            .find(|fleet| fleet.fleet_id == fleet_id)
+            .ok_or_else(|| format!("fleet `{fleet_id}` is not trusted"))?;
+        let peer_id = verify_fleet_proof(
+            proof.membership,
+            proof.endpoint,
+            remote_endpoint_key,
+            fleet,
+            trust.now,
+        )?;
+        if let Some(expected) = &verified_peer {
+            if expected != &peer_id {
+                return Err("fleet proofs do not share one machine identity".into());
+            }
+        } else {
+            verified_peer = Some(peer_id);
+        }
+        fleets.insert(fleet_id.to_string());
+    }
+    Ok(VerifiedPeer {
+        peer_id: verified_peer.ok_or("multi-fleet proof has no peer")?,
+        fleets,
+    })
 }
 
 #[cfg(test)]
@@ -365,6 +537,290 @@ mod tests {
                 now,
             },
         )
+    }
+
+    type MultiFixture = (
+        SigningKey,
+        SigningKey,
+        Vec<IdentityRecord>,
+        Vec<IdentityRecord>,
+        BTreeSet<String>,
+        BTreeSet<String>,
+        String,
+    );
+
+    fn multi_fixture() -> MultiFixture {
+        let authority_a = SigningKey::from_bytes(&[1; 32]);
+        let authority_b = SigningKey::from_bytes(&[11; 32]);
+        let peer = SigningKey::from_bytes(&[2; 32]);
+        let endpoint_key = SigningKey::from_bytes(&[3; 32]);
+        let peer_id = public(&peer);
+        let endpoint_public = public(&endpoint_key);
+        let membership = |authority: &SigningKey, fleet: &str, id: &str| {
+            IdentityRecord::sign(
+                authority,
+                fleet.into(),
+                IdentityStatement::Membership {
+                    credential_id: id.into(),
+                    peer_id: peer_id.clone(),
+                    generation: 2,
+                    not_before: 10,
+                    not_after: 100,
+                },
+            )
+            .unwrap()
+        };
+        let endpoint = |fleet: &str, id: &str| {
+            IdentityRecord::sign(
+                &peer,
+                fleet.into(),
+                IdentityStatement::Endpoint {
+                    credential_id: id.into(),
+                    credential: TransportCredentialBinding {
+                        node_id: peer_id.clone(),
+                        kind: TransportKind::Iroh,
+                        public_key: endpoint_public.clone(),
+                        generation: 2,
+                        valid_until: Some(90),
+                    },
+                    not_before: 20,
+                },
+            )
+            .unwrap()
+        };
+        let memberships = vec![
+            membership(&authority_a, "fleet-a", "membership-a"),
+            membership(&authority_b, "fleet-b", "membership-b"),
+        ];
+        let endpoints = vec![
+            endpoint("fleet-a", "endpoint-a"),
+            endpoint("fleet-b", "endpoint-b"),
+        ];
+        let issuers_a = BTreeSet::from([public(&authority_a)]);
+        let issuers_b = BTreeSet::from([public(&authority_b)]);
+        (
+            authority_a,
+            peer,
+            memberships,
+            endpoints,
+            issuers_a,
+            issuers_b,
+            endpoint_public,
+        )
+    }
+
+    #[test]
+    fn multi_fleet_keeps_one_stable_machine_identity() {
+        let (_, peer, memberships, endpoints, issuers_a, issuers_b, endpoint_key) = multi_fixture();
+        let fleet_a = FleetTrust {
+            fleet_id: "fleet-a",
+            membership_issuers: &issuers_a,
+            revocations: &[],
+            minimum_membership_generation: 1,
+            minimum_endpoint_generation: 1,
+        };
+        let fleet_b = FleetTrust {
+            fleet_id: "fleet-b",
+            membership_issuers: &issuers_b,
+            revocations: &[],
+            minimum_membership_generation: 1,
+            minimum_endpoint_generation: 1,
+        };
+        let fleets = [fleet_a, fleet_b];
+        let trust = MultiFleetTrust {
+            fleets: &fleets,
+            now: 30,
+        };
+        let proofs = [
+            FleetProof {
+                membership: &memberships[0],
+                endpoint: &endpoints[0],
+            },
+            FleetProof {
+                membership: &memberships[1],
+                endpoint: &endpoints[1],
+            },
+        ];
+        let verified = verify_iroh_peer_fleets(&proofs, &endpoint_key, &trust).unwrap();
+        assert_eq!(verified.peer_id, public(&peer));
+        assert_eq!(
+            verified.fleets,
+            BTreeSet::from(["fleet-a".to_string(), "fleet-b".to_string()])
+        );
+    }
+
+    #[test]
+    fn multi_fleet_rejects_cross_fleet_endpoint_and_duplicate_proofs() {
+        let (_, _, memberships, endpoints, issuers_a, issuers_b, endpoint_key) = multi_fixture();
+        let fleet_a = FleetTrust {
+            fleet_id: "fleet-a",
+            membership_issuers: &issuers_a,
+            revocations: &[],
+            minimum_membership_generation: 1,
+            minimum_endpoint_generation: 1,
+        };
+        let fleet_b = FleetTrust {
+            fleet_id: "fleet-b",
+            membership_issuers: &issuers_b,
+            revocations: &[],
+            minimum_membership_generation: 1,
+            minimum_endpoint_generation: 1,
+        };
+        let fleets = [fleet_a, fleet_b];
+        let trust = MultiFleetTrust {
+            fleets: &fleets,
+            now: 30,
+        };
+        let cross = [FleetProof {
+            membership: &memberships[0],
+            endpoint: &endpoints[1],
+        }];
+        assert!(verify_iroh_peer_fleets(&cross, &endpoint_key, &trust).is_err());
+        let duplicate = [
+            FleetProof {
+                membership: &memberships[0],
+                endpoint: &endpoints[0],
+            },
+            FleetProof {
+                membership: &memberships[0],
+                endpoint: &endpoints[0],
+            },
+        ];
+        assert!(verify_iroh_peer_fleets(&duplicate, &endpoint_key, &trust).is_err());
+    }
+
+    #[test]
+    fn multi_fleet_revocation_and_floor_are_fleet_scoped_but_fail_closed() {
+        let (authority_a, peer, memberships, endpoints, issuers_a, issuers_b, endpoint_key) =
+            multi_fixture();
+        let revoke = IdentityRecord::sign(
+            &authority_a,
+            "fleet-a".into(),
+            IdentityStatement::Revoke {
+                peer_id: public(&peer),
+                credential_id: "membership-a".into(),
+                revoked_at: 25,
+            },
+        )
+        .unwrap();
+        let fleet_a = FleetTrust {
+            fleet_id: "fleet-a",
+            membership_issuers: &issuers_a,
+            revocations: &[revoke],
+            minimum_membership_generation: 1,
+            minimum_endpoint_generation: 1,
+        };
+        let fleet_b = FleetTrust {
+            fleet_id: "fleet-b",
+            membership_issuers: &issuers_b,
+            revocations: &[],
+            minimum_membership_generation: 3,
+            minimum_endpoint_generation: 1,
+        };
+        let fleets = [fleet_a, fleet_b];
+        let trust = MultiFleetTrust {
+            fleets: &fleets,
+            now: 30,
+        };
+        let proofs = [
+            FleetProof {
+                membership: &memberships[0],
+                endpoint: &endpoints[0],
+            },
+            FleetProof {
+                membership: &memberships[1],
+                endpoint: &endpoints[1],
+            },
+        ];
+        assert!(verify_iroh_peer_fleets(&proofs, &endpoint_key, &trust).is_err());
+
+        // The same fleet-B proof is valid against fleet-B trust alone; the
+        // multi-fleet API refuses to silently drop the failing fleet A.
+        let only_b = [FleetProof {
+            membership: &memberships[1],
+            endpoint: &endpoints[1],
+        }];
+        let fleet_b_floor_one = FleetTrust {
+            fleet_id: "fleet-b",
+            membership_issuers: &issuers_b,
+            revocations: &[],
+            minimum_membership_generation: 1,
+            minimum_endpoint_generation: 1,
+        };
+        let only_b_trust = MultiFleetTrust {
+            fleets: &[fleet_b_floor_one],
+            now: 30,
+        };
+        assert!(verify_iroh_peer_fleets(&only_b, &endpoint_key, &only_b_trust).is_ok());
+    }
+
+    #[test]
+    fn multi_fleet_rejects_unknown_fleet_and_different_machine() {
+        let (_, peer, mut memberships, endpoints, issuers_a, issuers_b, endpoint_key) =
+            multi_fixture();
+        let fleet_a = FleetTrust {
+            fleet_id: "fleet-a",
+            membership_issuers: &issuers_a,
+            revocations: &[],
+            minimum_membership_generation: 1,
+            minimum_endpoint_generation: 1,
+        };
+        let fleet_b = FleetTrust {
+            fleet_id: "fleet-b",
+            membership_issuers: &issuers_b,
+            revocations: &[],
+            minimum_membership_generation: 1,
+            minimum_endpoint_generation: 1,
+        };
+        let fleets = [fleet_a, fleet_b];
+        let trust = MultiFleetTrust {
+            fleets: &fleets,
+            now: 30,
+        };
+        let unknown = [FleetProof {
+            membership: &memberships[0],
+            endpoint: &endpoints[0],
+        }];
+        let only_b = MultiFleetTrust {
+            fleets: &fleets[1..],
+            now: 30,
+        };
+        assert!(verify_iroh_peer_fleets(&unknown, &endpoint_key, &only_b).is_err());
+
+        let other = SigningKey::from_bytes(&[8; 32]);
+        if let IdentityStatement::Membership { peer_id, .. } = &mut memberships[1].statement {
+            *peer_id = public(&other);
+        }
+        let mixed = [
+            FleetProof {
+                membership: &memberships[0],
+                endpoint: &endpoints[0],
+            },
+            FleetProof {
+                membership: &memberships[1],
+                endpoint: &endpoints[1],
+            },
+        ];
+        assert!(verify_iroh_peer_fleets(&mixed, &endpoint_key, &trust).is_err());
+        let _ = peer;
+    }
+
+    #[test]
+    fn fleet_id_and_scope_are_canonical_and_fail_closed() {
+        let fleet = FleetId::parse("fleet-a").unwrap();
+        assert_eq!(fleet.as_str(), "fleet-a");
+        assert_eq!(fleet.scope(), "fleet:fleet-a");
+        assert_eq!(fleet_scope("fleet-a").unwrap(), "fleet:fleet-a");
+        assert_eq!(
+            fleet_from_scope("fleet:fleet-a").unwrap().unwrap().as_str(),
+            "fleet-a"
+        );
+        assert!(fleet_from_scope("role:viewer").unwrap().is_none());
+        assert!(fleet_from_scope("fleet:").is_err());
+        assert!(FleetId::parse("bad fleet").is_err());
+        let encoded = serde_json::to_string(&fleet).unwrap();
+        assert_eq!(encoded, "\"fleet-a\"");
+        assert!(serde_json::from_str::<FleetId>("\"bad fleet\"").is_err());
     }
 
     #[test]
