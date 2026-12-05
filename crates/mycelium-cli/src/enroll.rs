@@ -19,7 +19,12 @@ pub fn init(path: &Path) -> Result<Vec<String>, ClientError> {
     if path.join("ca-key.pem").exists() || path.join("ca.pem").exists() {
         return Err(usage("enrollment CA already exists"));
     }
-    std::fs::create_dir_all(path).map_err(ClientError::Io)?;
+    std::fs::create_dir_all(path).map_err(|error| {
+        usage(&format!(
+            "cannot create the enrollment CA directory {}: {error} (a read-only root needs --path on persistent state)",
+            path.display()
+        ))
+    })?;
     openssl(&[
         "genpkey",
         "-algorithm",
@@ -878,10 +883,16 @@ fn launchd_plist(
 }
 
 fn openssl(args: &[&str]) -> Result<(), ClientError> {
-    let output = Command::new("openssl")
-        .args(args)
-        .output()
-        .map_err(ClientError::Io)?;
+    let output = Command::new("openssl").args(args).output().map_err(|error| {
+        // An absent openssl used to surface as `socket io: No such file or directory`
+        // because the daemon client formats every Io error that way. Enrollment is
+        // local; say what is actually missing and how to fix it.
+        if error.kind() == std::io::ErrorKind::NotFound {
+            usage("enroll requires the openssl CLI (Alpine: apk add openssl; Debian/Ubuntu: apt-get install openssl)")
+        } else {
+            usage(&format!("failed to run openssl: {error}"))
+        }
+    })?;
     if output.status.success() {
         Ok(())
     } else {
@@ -900,6 +911,13 @@ fn openssl_output(args: &[&str]) -> Result<String, String> {
     let output = Command::new("openssl")
         .args(args)
         .output()
+        .map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                "enroll requires the openssl CLI (Alpine: apk add openssl; Debian/Ubuntu: apt-get install openssl)".to_owned()
+            } else {
+                format!("failed to run openssl: {error}")
+            }
+        })
         .map_err(|error| format!("run openssl: {error}"))?;
     if output.status.success() {
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
