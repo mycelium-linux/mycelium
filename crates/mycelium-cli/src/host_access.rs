@@ -919,6 +919,7 @@ mod tests {
                 ssh_public_keys: vec![],
                 oidc_audiences: vec![],
                 oidc_ssh_key_exchange: false,
+                resource_roles: Default::default(),
                 not_before: 10,
                 not_after: 20,
             },
