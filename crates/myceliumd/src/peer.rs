@@ -1818,10 +1818,12 @@ impl TlsSettings {
             .filter(|value| !value.is_empty())
             .map(str::to_owned)
             .collect::<Vec<_>>();
-        let iroh_enabled = crate::home_dir().join("iroh-sync.json").exists();
-        if iroh_enabled && !cfg!(feature = "iroh-sync") {
-            return Err("iroh-sync.json exists but this binary lacks the iroh-sync feature".into());
-        }
+        // `iroh-sync.json` is optional configuration. A binary built without
+        // the iroh-sync feature must ignore it, not refuse to start: the rest of
+        // the peer transport (mTLS listen/seeds) is still valid. The previous
+        // hard error turned a stale optional file into a dead daemon.
+        let iroh_enabled = cfg!(feature = "iroh-sync")
+            && crate::home_dir().join("iroh-sync.json").exists();
         if listen.is_none() && seeds.is_empty() && !iroh_enabled {
             return Ok(None);
         }
