@@ -3,6 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use mycelium_core::topology::MAX_UPDATED_FROM;
 use mycelium_core::{Origin, Topology};
 use serde::{Deserialize, Serialize};
 
@@ -61,7 +62,8 @@ impl TopologyFeed {
             ));
         }
         let mut prior_sequence = None;
-        for generation in &generations {
+        let mut generations = generations;
+        for generation in &mut generations {
             if generation.schema_version != SCHEMA_VERSION || !generation.complete {
                 return Err(format!(
                     "read {}: unsupported or incomplete retained generation",
@@ -74,18 +76,25 @@ impl TopologyFeed {
                     path.display()
                 ));
             }
+            // Validate the digest over the bytes that were actually persisted
+            // before repairing older unbounded provenance. The next observation
+            // writes the bounded form back atomically.
             if topology_digest(&generation.topology)? != generation.generation {
                 return Err(format!(
                     "read {}: topology generation digest mismatch",
                     path.display()
                 ));
             }
+            trim_provenance(&mut generation.topology);
+            generation.provenance = generation.topology.updated_from.clone();
+            generation.generation = topology_digest(&generation.topology)?;
             prior_sequence = Some(generation.sequence);
         }
         Ok(Self { generations, path })
     }
 
     pub fn observe(&mut self, mut topology: Topology) -> Result<&TopologyGeneration, String> {
+        trim_provenance(&mut topology);
         topology.updated_from.sort_by_key(origin_key);
         topology.updated_from.dedup();
         let generation = topology_digest(&topology)?;
@@ -154,6 +163,13 @@ impl TopologyFeed {
     }
 }
 
+fn trim_provenance(topology: &mut Topology) {
+    if topology.updated_from.len() > MAX_UPDATED_FROM {
+        let excess = topology.updated_from.len() - MAX_UPDATED_FROM;
+        topology.updated_from.drain(..excess);
+    }
+}
+
 fn origin_key(origin: &Origin) -> String {
     format!(
         "{}/{}/{}",
@@ -202,6 +218,21 @@ mod tests {
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         TopologyFeed::load(path).unwrap()
+    }
+
+    #[test]
+    fn oversized_provenance_is_trimmed_before_publish() {
+        let mut topology = Topology::empty();
+        for index in 0..(MAX_UPDATED_FROM + 7) {
+            topology
+                .updated_from
+                .push(Origin::new(&format!("device-{index}"), "test"));
+        }
+        let mut feed = feed();
+        let generation = feed.observe(topology).unwrap();
+        assert_eq!(generation.provenance.len(), MAX_UPDATED_FROM);
+        assert_eq!(generation.topology.updated_from.len(), MAX_UPDATED_FROM);
+        assert!(serde_json::to_vec(&generation.topology).unwrap().len() < 900 * 1024);
     }
 
     #[test]
