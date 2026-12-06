@@ -1,0 +1,44 @@
+{
+  "grant": {
+    "protocol_version": 1,
+    "statement": {
+      "kind": "grant",
+      "grant_id": "fpl-marbles",
+      "principal": "fpl-marbles",
+      "serial": 1,
+      "roles": [],
+      "scopes": [
+        "unibus-session:5cfdf7a513f213382527b80c6ba917ef145cce7dcfe96913801b4886f280c760"
+      ],
+      "unix_users": [],
+      "ssh_public_keys": [],
+      "not_before": 1795901217,
+      "not_after": 1798493277
+    },
+    "signer": "ae0cb050dd229d01cf9a7f447cf9bf78750329cf80cb1f5d56e00cfea070e989",
+    "signature": "ca9c25069cc77b32ed9ff4c4c9aedb00804e1e3a67e790d54ce8f16d4442354995b3bc014d3216c52dee5d24ae32d78691866cc4ab0409b71ed98632c9be2903"
+  },
+  "revocations": [],
+  "permit": {
+    "audience": "unibus:fpl-marbles",
+    "installation": "home-fpl",
+    "initiator": {
+      "producer_id": "records.studio.fpl",
+      "key_binding": "iroh:755192bded2cee5e54616eec0acaa37d5c63d4cde1a7b0647a49021f98c030bb",
+      "candidates": []
+    },
+    "responder": {
+      "producer_id": "records.agora.fpl",
+      "key_binding": "iroh:42eb6a6591d24d02ebd240c9041e4d7c72aef75fecfbb9cdaa301e391b6833a1",
+      "candidates": []
+    },
+    "kinds": [
+      "records.sync.pull.v1",
+      "records.sync.ops.v1",
+      "records.sync.push.v1",
+      "records.sync.ack.v1",
+      "records.sync.error.v1"
+    ],
+    "max_payload_bytes": 16777216
+  }
+}

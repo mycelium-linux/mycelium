@@ -1,0 +1,54 @@
+{
+  "endpoint_key_file": "@CONFIG@/endpoint.key",
+  "bind_addr": "0.0.0.0:18798",
+  "installation_id": "home",
+  "local_producer": "records.macbook",
+  "audience": "unibus:soil-records",
+  "trust_file": "@CONFIG@/records-trust.json",
+  "issuers": [
+    "1604663b8e40375b20f8035f81663c3fa930c6692d6371e363dc62831490d5be"
+  ],
+  "allowed_relays": [],
+  "records_root": "@HOME@/.local/share/fungos/records",
+  "peers": [
+    {
+      "producer_id": "records.studio",
+      "endpoint_id": "361659c21f8c18ff429c794583dde02a41b7f38ecc17bb04850a20e4cbbbd0c0",
+      "direct_addresses": [
+        "100.108.9.93:18793"
+      ]
+    },
+    {
+      "producer_id": "records.cat-s22",
+      "endpoint_id": "007246dd617d540e53c79f0fa97e28de41137496f9e1838c2466c0f8d7eae723",
+      "direct_addresses": [
+        "192.168.10.101:18795"
+      ],
+      "books": [
+        "personal/avery/contacts",
+        "personal/avery/calendar",
+        "personal/avery/vitals"
+      ]
+    },
+    {
+      "producer_id": "records.pris",
+      "endpoint_id": "fc8f7c6ee81c77c9ea6bba477c1abf625f60f9ffa887bae1c5c1e943da88d193",
+      "direct_addresses": [
+        "100.74.130.83:18796"
+      ]
+    }
+  ],
+  "books": [
+    "personal/avery/contacts",
+    "personal/avery/marbles",
+    "personal/avery/vitals",
+    "personal/avery/calendar"
+  ],
+  "sync_interval_secs": 300,
+  "push_poll_ms": 30000,
+  "notify_db": "@HOME@/.local/share/fungos/notify/notify.db",
+  "trust_files": [
+    "@CONFIG@/records-trust-records.cat-s22.json",
+    "@CONFIG@/records-trust-records.pris.json"
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "schema": "mycelium.sync-recovery.package-plan.v1",
+  "note": "Inputs for the existing packages/releases channel. Signing/publishing is owned by the OTA owner; this plan is not a signature.",
+  "packages": [
+    {"name": "soil-sync", "version": "0.1.0+sync-recovery.20261206", "channel": "fleet-sync-recovery-canary", "target": "aarch64-apple-darwin", "sha256": "95e42e3e530a6285172902456d7a14e2d37b08b514415196aa670b1e45d16623", "source_commit": "38e9795"},
+    {"name": "soil-sync", "version": "0.1.0+sync-recovery.20261206", "channel": "fleet-sync-recovery-canary", "target": "x86_64-unknown-linux-gnu", "sha256": "544c671c316df82cabee6925ee82f1812c6b9f317a1be8d887544eb79fa1a238", "source_commit": "38e9795"}
+  ],
+  "service_bindings": {
+    "soil-sync": {"unit": "soil-fpl-sync.service", "user_manager": true, "readiness": {"kind": "tcp", "address": "100.80.85.86:18895", "request": "", "expect_prefix": ""}}
+  },
+  "blocked_on": "signing key; readiness probe must be owner-approved; macOS launchd binding not covered by software-services.json"
+}

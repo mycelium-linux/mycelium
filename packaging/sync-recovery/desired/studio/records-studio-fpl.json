@@ -1,0 +1,31 @@
+{
+  "endpoint_key_file": "@CONFIG@/studio-endpoint.key",
+  "bind_addr": "100.108.9.93:18895",
+  "installation_id": "home-fpl",
+  "local_producer": "records.studio.fpl",
+  "audience": "unibus:fpl-marbles",
+  "trust_file": "@CONFIG@/trust-studio-agora-fpl.json",
+  "issuers": [
+    "ae0cb050dd229d01cf9a7f447cf9bf78750329cf80cb1f5d56e00cfea070e989"
+  ],
+  "allowed_relays": [],
+  "records_root": "@HOME@/.local/share/fungos/records",
+  "books": [
+    "fpl/avery/marbles"
+  ],
+  "sync_interval_secs": 60,
+  "push_poll_ms": 2000,
+  "notify_db": "@CONFIG@/notify.db",
+  "peers": [
+    {
+      "producer_id": "records.agora.fpl",
+      "endpoint_id": "42eb6a6591d24d02ebd240c9041e4d7c72aef75fecfbb9cdaa301e391b6833a1",
+      "direct_addresses": [
+        "100.80.85.86:18895"
+      ]
+    }
+  ],
+  "trust_files": [
+    "@CONFIG@/trust-neo-studio-fpl-records.json"
+  ]
+}

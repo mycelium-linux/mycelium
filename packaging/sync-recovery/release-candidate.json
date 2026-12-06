@@ -1,0 +1,35 @@
+{
+  "schema": "mycelium.sync-recovery.release-candidate.v1",
+  "version": "0.1.0-sync-recovery.20261206",
+  "channel": "fleet-sync-recovery-canary",
+  "published": false,
+  "signed": false,
+  "source": {
+    "soil_sync_commit": "38e9795",
+    "soil_sync_branch": "pi/soil-dev-mcp",
+    "note": "trust_files/VerifierSet capability is already in canonical history; the installed 2026-11-08 binary lacks it"
+  },
+  "artifacts": [
+    {"name": "soil-sync", "target": "aarch64-apple-darwin", "sha256": "95e42e3e530a6285172902456d7a14e2d37b08b514415196aa670b1e45d16623", "size_bytes": 17639056},
+    {"name": "soil-sync", "target": "x86_64-unknown-linux-gnu", "sha256": "544c671c316df82cabee6925ee82f1812c6b9f317a1be8d887544eb79fa1a238", "size_bytes": 25957392}
+  ],
+  "mixed_components": {
+    "fungos-vfs": {
+      "aarch64-apple-darwin": ["5876746643598f15a45a9b43b12e7138549f4c587c211a001f3731288669a6e2", "14a673fc130e49c82a4f40438e180e444ea53be4d5d8a25b6f89b328d50b2421"],
+      "x86_64-unknown-linux-gnu": ["5b580547a3bb16f14f9a418cc1fd338bef62d159a3671d348f7af6254fd9c65c"],
+      "status": "mixed; VFS owner must select/build one signed source commit"
+    },
+    "records": {
+      "aarch64-apple-darwin": ["8df6913ff97357388dea213af8b27d6ab6655d923bea96ba75de57ca3241b8ad", "7d853cc40a58a37a4fac25f0ec7d3dfdaf423dec79727493744f80e67c300f83"],
+      "x86_64-unknown-linux-gnu": ["9d2c05752cf19de4b8d5ad95cac1ab0dfa5c6b9bd1d7e11fd6c56b1cdab3cf62"],
+      "status": "mixed; Records owner must select/build one signed source commit"
+    }
+  },
+  "blocked_on": [
+    "release signing key / authorized release.publish or package.promote",
+    "unified signed fungos-vfs and records artifacts for both targets",
+    "OTA owner approval and mixed-version/QEMU rollout",
+    "identity renewal for personal soil-records grant not_after=1796476420"
+  ],
+  "validation": "config migration dry-run and backup/restore tested locally; current mixed-version FPL transport verified on all three hosts; no signed release published"
+}

@@ -1,0 +1,101 @@
+{
+  "schema": "mycelium.sync-recovery.migration.v1",
+  "id": "20261206-fpl-trust-storm",
+  "reason": "FPL endpoints had the wrong trust document/grant_id and an installed soil-sync verifier that could hold only one permit; Agora ran passive serve so its outbox never drained. Emergency host repair is captured here as desired state.",
+  "source_change": {
+    "soil_sync_commit": "38e9795",
+    "soil_sync_branch": "pi/soil-dev-mcp",
+    "required_capability": "trust_files + VerifierSet one-document-per-peer",
+    "note": "The trust_files capability is already in the canonical history; this migration requires a release built from it, not the 2026-11-08 binary."
+  },
+  "roles": {
+    "neo": {
+      "target": "aarch64-apple-darwin",
+      "files": [
+        {
+          "source": "desired/trust/trust-neo-studio-fpl-records.json",
+          "destination": "@HOME@/.config/fungos/fpl-sync/trust-neo-studio-fpl-records.json",
+          "mode": "0600",
+          "config": "@HOME@/.config/fungos/fpl-sync"
+        },
+        {
+          "source": "desired/neo/records-neo-fpl.json",
+          "destination": "@HOME@/.config/fungos/fpl-sync/records-neo-fpl.json",
+          "mode": "0600",
+          "config": "@HOME@/.config/fungos/fpl-sync"
+        },
+        {
+          "source": "desired/neo/records-macbook.json",
+          "destination": "@HOME@/.config/fungos/soil-sync/records-macbook.json",
+          "mode": "0600",
+          "config": "@HOME@/.config/fungos/soil-sync"
+        },
+        {
+          "source": "desired/neo/dev.fungos.records-neo-fpl.plist",
+          "destination": "@HOME@/Library/LaunchAgents/dev.fungos.records-neo-fpl.plist",
+          "mode": "0644",
+          "config": "@HOME@/Library/LaunchAgents"
+        }
+      ],
+      "activate": [
+        "launchctl kickstart -k gui/$(id -u)/dev.fungos.records-neo-fpl",
+        "launchctl kickstart -k gui/$(id -u)/dev.fungos.records-studio"
+      ]
+    },
+    "studio": {
+      "target": "aarch64-apple-darwin",
+      "files": [
+        {
+          "source": "desired/trust/trust-neo-studio-fpl-records.json",
+          "destination": "@HOME@/.config/fungos/fpl-sync/trust-neo-studio-fpl-records.json",
+          "mode": "0600",
+          "config": "@HOME@/.config/fungos/fpl-sync"
+        },
+        {
+          "source": "desired/studio/records-studio-fpl.json",
+          "destination": "@HOME@/.config/fungos/fpl-sync/records-studio-fpl.json",
+          "mode": "0600",
+          "config": "@HOME@/.config/fungos/fpl-sync"
+        }
+      ],
+      "activate": [
+        "launchctl kickstart -k gui/$(id -u)/dev.fungos.fpl-sync"
+      ]
+    },
+    "agora": {
+      "target": "x86_64-unknown-linux-gnu",
+      "files": [
+        {
+          "source": "desired/trust/trust-studio-agora-fpl.json",
+          "destination": "@HOME@/.config/fungos/fpl-sync/trust-studio-agora-fpl.json",
+          "mode": "0600",
+          "config": "@HOME@/.config/fungos/fpl-sync"
+        },
+        {
+          "source": "desired/agora/records-agora-fpl.json",
+          "destination": "@HOME@/.config/fungos/fpl-sync/records-agora-fpl.json",
+          "mode": "0600",
+          "config": "@HOME@/.config/fungos/fpl-sync"
+        },
+        {
+          "source": "desired/agora/soil-fpl-sync.service",
+          "destination": "@HOME@/.config/systemd/user/soil-fpl-sync.service",
+          "mode": "0644",
+          "config": "@HOME@/.config/systemd/user"
+        }
+      ],
+      "activate": [
+        "systemctl --user daemon-reload",
+        "systemctl --user restart soil-fpl-sync.service"
+      ]
+    }
+  },
+  "invariants": [
+    "outbox rows and attempts are never changed by this migration",
+    "sync_peers rows are never changed by this migration",
+    "no Records op, revision, tombstone, cursor, or VFS CAS object is written by this migration",
+    "each trust document must match the endpoint_id and permit scope it authorizes",
+    "one link is activated at a time with jitter; no fleet-wide restart"
+  ],
+  "rollback": "restore every .bak-sync-recovery-<id>-<timestamp> file and re-run the role activate command; no data restore is required"
+}
