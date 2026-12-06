@@ -1,5 +1,6 @@
 //! Symmetric, transport-neutral messages exchanged by Mycelium peers.
 
+pub mod discovery_delta;
 pub mod frontdoor_usage;
 pub mod identity;
 pub mod profile;
@@ -213,6 +214,7 @@ pub enum PeerEvent {
     Hardware(HardwareSnapshot),
     SecurityPosture(SecurityPosture),
     SecurityEvents(SecurityEventBatch),
+    DiscoveryDelta(crate::discovery_delta::DiscoveryDelta),
     /// A future event kind this binary does not understand. Receivers discard
     /// it without rejecting the other independently signed observations.
     Unknown,
@@ -238,6 +240,7 @@ enum KnownPeerEvent {
     Hardware(HardwareSnapshot),
     SecurityPosture(SecurityPosture),
     SecurityEvents(SecurityEventBatch),
+    DiscoveryDelta(crate::discovery_delta::DiscoveryDelta),
 }
 
 impl<'de> Deserialize<'de> for PeerEvent {
@@ -266,6 +269,7 @@ impl<'de> Deserialize<'de> for PeerEvent {
                     | "hardware"
                     | "security_posture"
                     | "security_events"
+                    | "discovery_delta"
             )
         );
         if !known {
@@ -291,6 +295,7 @@ impl<'de> Deserialize<'de> for PeerEvent {
             KnownPeerEvent::Hardware(value) => Self::Hardware(value),
             KnownPeerEvent::SecurityPosture(value) => Self::SecurityPosture(value),
             KnownPeerEvent::SecurityEvents(value) => Self::SecurityEvents(value),
+            KnownPeerEvent::DiscoveryDelta(value) => Self::DiscoveryDelta(value),
         })
     }
 }
