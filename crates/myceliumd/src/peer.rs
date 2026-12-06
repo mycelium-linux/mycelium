@@ -471,6 +471,7 @@ impl Mesh {
                 PeerEvent::Hardware(snapshot) => view.hardware = Some(snapshot.clone()),
                 PeerEvent::SecurityPosture(_) => {}
                 PeerEvent::SecurityEvents(_) => {}
+                PeerEvent::DiscoveryDelta(_) => {}
                 PeerEvent::Unknown => {}
                 PeerEvent::SyncHints(_) => {}
             }
