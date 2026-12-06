@@ -11,6 +11,7 @@ mod dns;
 mod doctor;
 mod enroll;
 mod frontdoor;
+mod frontdoor_identity;
 mod host_access;
 mod host_accounts;
 mod host_supervisor;
@@ -139,6 +140,7 @@ usage:
   mycelium setup --repair [--site SITE] [--path MYCELIUM-HOME] [--system-service] [--local-frontdoor] [--trust-cert]
   mycelium setup --packaged --claim-file PATH | --packaged --repair
   mycelium frontdoor status [--json]
+  mycelium frontdoor identity status|install|uninstall
   mycelium frontdoor usage [--json] [--fleet]
   mycelium ca backup --key PATH [--bundle FILE] [--shares DIR] [--threshold N] [--share-count N] [--phrase-out FILE] --write
   mycelium ca restore --bundle FILE --out PATH --phrase-file FILE [--force] --write

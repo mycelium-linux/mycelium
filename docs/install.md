@@ -298,6 +298,29 @@ canary updater would replace the stable binary.
 Remove just that channel with `./uninstall.sh --channel canary` (add `--purge` to
 drop its state as well).
 
+### macOS client identity for Safari
+
+`--trust-cert` only trusts the frontdoor CA. Safari can present a client
+certificate only when the certificate **and its private key** are a Keychain
+identity. The installer does not invent or export a device key. If enrollment
+already produced a client certificate/key pair, import it explicitly:
+
+```sh
+install.sh --trust-cert \
+  --client-identity-cert ~/.mycelium/office-identity/client.pem \
+  --client-identity-key  ~/.mycelium/office-identity/client-key.pem \
+  --client-identity-ca   ~/.mycelium/web-authority/ca.pem \
+  --client-identity-host docs.myc --client-identity-host sheets.myc
+```
+
+The equivalent direct command is `mycelium frontdoor identity install --cert
+... --key ... --ca ... --host ... --write`. It is idempotent, writes an
+ownership record under `<mycelium-home>/frontdoor/client-identity.json`, grants
+only Safari and WebKit's networking process access to the imported key, and
+`mycelium frontdoor identity uninstall --write` removes only that identity and
+its host preferences. A rotation imports the new identity first and removes the
+old one only after the new one is visible.
+
 ## Removing an install
 
 `uninstall.sh` stops and removes what the installer and the CLI put on the
