@@ -1,0 +1,56 @@
+{
+  "schema": "mycelium.sync-recovery.release-candidate.v1",
+  "version": "0.1.0-sync-recovery.20261206",
+  "channel": "fleet-sync-recovery-canary",
+  "published": false,
+  "signed": false,
+  "source": {
+    "soil_sync_commit": "13ecf6e",
+    "soil_sync_branch": "feat/records-sync-retry",
+    "canonical_repo": "mycelium-linux/loam",
+    "note": "trust_files/VerifierSet and session-retry commits are in canonical history; built from this commit for the candidate"
+  },
+  "artifacts": [
+    {
+      "name": "soil-sync",
+      "target": "aarch64-apple-darwin",
+      "sha256": "b2362a367889b3358937e0d9b9c6c6d89ceac07d7433733cde708bf1e40cbdc1",
+      "size_bytes": 17639056
+    },
+    {
+      "name": "soil-sync",
+      "target": "x86_64-unknown-linux-gnu",
+      "sha256": "8bb5f86db18c9fa54ce568a4cab688c73a5aab688bbe751a115e4882f7c7c748",
+      "size_bytes": 25957360
+    }
+  ],
+  "mixed_components": {
+    "fungos-vfs": {
+      "aarch64-apple-darwin": [
+        "5876746643598f15a45a9b43b12e7138549f4c587c211a001f3731288669a6e2",
+        "14a673fc130e49c82a4f40438e180e444ea53be4d5d8a25b6f89b328d50b2421"
+      ],
+      "x86_64-unknown-linux-gnu": [
+        "5b580547a3bb16f14f9a418cc1fd338bef62d159a3671d348f7af6254fd9c65c"
+      ],
+      "status": "mixed; VFS owner must select/build one signed source commit"
+    },
+    "records": {
+      "aarch64-apple-darwin": [
+        "8df6913ff97357388dea213af8b27d6ab6655d923bea96ba75de57ca3241b8ad",
+        "7d853cc40a58a37a4fac25f0ec7d3dfdaf423dec79727493744f80e67c300f83"
+      ],
+      "x86_64-unknown-linux-gnu": [
+        "9d2c05752cf19de4b8d5ad95cac1ab0dfa5c6b9bd1d7e11fd6c56b1cdab3cf62"
+      ],
+      "status": "mixed; Records owner must select/build one signed source commit"
+    }
+  },
+  "blocked_on": [
+    "release signing key / authorized release.publish or package.promote",
+    "unified signed fungos-vfs and records artifacts for both targets",
+    "OTA owner approval and mixed-version/QEMU rollout",
+    "identity renewal for personal soil-records grant not_after=1796476420"
+  ],
+  "validation": "canonical source 13ecf6e: soil-sync-host 6+7 tests PASS; config migration dry-run on live hosts PASS with outbox/sync_peers/meta unchanged; live mixed-version FPL used 95e42/6fff and converged exactly; canonical binaries not activated because production endpoint keys are single-owner"
+}

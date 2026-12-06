@@ -1,0 +1,13 @@
+{
+  "schema": "mycelium.sync-recovery.rollout.v1",
+  "channel": "fleet-sync-recovery-canary",
+  "jitter_seconds": [0, 30],
+  "stages": [
+    {"name": "studio-fpl", "role": "studio", "precondition": "signed soil-sync digest 95e42e3e…; grant verify PASS", "health": ["trust_documents=2", "outbox unchanged", "no session parameters error", "60s quiet"]},
+    {"name": "neo-fpl", "role": "neo", "precondition": "studio healthy; Neo FPL bind 18797 free; grant verify PASS", "health": ["trust_documents=1", "outbox unchanged", "exact fpl digest", "60s quiet"]},
+    {"name": "agora-fpl", "role": "agora", "precondition": "neo/studio exact; Agora outbox=0; grant verify PASS", "health": ["service active", "run mode", "outbox drains", "60s quiet"]},
+    {"name": "neo-personal", "role": "neo-personal", "precondition": "personal grant renewed by identity owner", "health": ["4 preserved ops deliver", "outbox=0", "no reset"]}
+  ],
+  "abort": "restore backup manifest and prior signed artifact; do not clear outbox or cursor",
+  "forbidden": ["fleet-wide restart", "outbox reset", "trust verification disable", "broad grant", "ad hoc binary copy"]
+}
