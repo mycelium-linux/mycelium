@@ -68,3 +68,17 @@ cursor reset is required.
 - Personal `soil-records` grant `not_after=1796476420` is expired; 4 ops retained.
 - macOS launchd is not represented by `software-services.json`; the OTA/lifecycle
   owner must own activation there.
+
+## Canonical candidate build
+
+Built from canonical `mycelium-linux/loam` commit `13ecf6e`
+(`feat/records-sync-retry`, which contains `trust_files`/`VerifierSet`):
+
+- Linux x86_64: `8bb5f86db18c9fa54ce568a4cab688c73a5aab688bbe751a115e4882f7c7c748` (25,957,360 B).
+- macOS arm64: `b2362a367889b3358937e0d9b9c6c6d89ceac07d7433733cde708bf1e40cbdc1` (17,639,056 B).
+- `soil-sync-host` tests: 6 library + 7 binary, PASS.
+- Live mixed-version proof used the earlier 95e42 Mac build and the old Agora
+  6fff build; the canonical candidates were not activated because each
+  production endpoint key is single-owner and already held by the running
+  service. QEMU/mixed-version activation of the canonical candidates remains
+  the OTA owner's gate.

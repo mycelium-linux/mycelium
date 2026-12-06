@@ -3,10 +3,11 @@
   "id": "20261206-fpl-trust-storm",
   "reason": "FPL endpoints had the wrong trust document/grant_id and an installed soil-sync verifier that could hold only one permit; Agora ran passive serve so its outbox never drained. Emergency host repair is captured here as desired state.",
   "source_change": {
-    "soil_sync_commit": "38e9795",
-    "soil_sync_branch": "pi/soil-dev-mcp",
+    "soil_sync_commit": "13ecf6e",
+    "soil_sync_branch": "feat/records-sync-retry",
     "required_capability": "trust_files + VerifierSet one-document-per-peer",
-    "note": "The trust_files capability is already in the canonical history; this migration requires a release built from it, not the 2026-11-08 binary."
+    "note": "The trust_files capability is already in the canonical history; this migration requires a release built from it, not the 2026-11-08 binary.",
+    "canonical_repo": "mycelium-linux/loam"
   },
   "roles": {
     "neo": {
