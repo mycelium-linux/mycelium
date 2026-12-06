@@ -4,6 +4,10 @@
 sudoers and PAM **account** authorization from the existing access/authority
 records. It does not introduce another identity service or password database.
 
+For the Alpine/OpenRC image contract covering fleet-scoped UID/GID mapping,
+owner-approved SSH login/sudo and enrollment-before-tunnel, see
+[alpine-fleet-access.md](alpine-fleet-access.md).
+
 ## Authority
 
 Root-owned policy selects trusted public authority roots and, during migration,
