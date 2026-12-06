@@ -471,6 +471,7 @@ impl Mesh {
                 PeerEvent::Hardware(snapshot) => view.hardware = Some(snapshot.clone()),
                 PeerEvent::SecurityPosture(_) => {}
                 PeerEvent::SecurityEvents(_) => {}
+                PeerEvent::DiscoveryDelta(_) => {}
                 PeerEvent::Unknown => {}
                 PeerEvent::SyncHints(_) => {}
             }
@@ -2044,6 +2045,9 @@ fn event_is_authorized(
         PeerEvent::SecurityEvents(events) => {
             events.node_id == envelope.origin && events.events.len() <= MAX_SECURITY_EVENTS
         }
+        PeerEvent::DiscoveryDelta(delta) => {
+            delta.origin == envelope.origin && delta.validate().is_ok()
+        }
         _ => true,
     }
 }
@@ -2094,6 +2098,7 @@ fn event_key(envelope: &SignedEnvelope) -> String {
         PeerEvent::Hardware(_) => format!("{}:hardware", envelope.origin),
         PeerEvent::SecurityPosture(_) => format!("{}:security-posture", envelope.origin),
         PeerEvent::SecurityEvents(_) => format!("{}:security-events", envelope.origin),
+        PeerEvent::DiscoveryDelta(_) => format!("{}:discovery-delta", envelope.origin),
         PeerEvent::Unknown => format!("{}:unknown", envelope.origin),
     }
 }
@@ -2117,6 +2122,9 @@ fn event_origin_matches(envelope: &SignedEnvelope) -> bool {
         PeerEvent::Hardware(snapshot) => snapshot.validate_for(&envelope.origin).is_ok(),
         PeerEvent::SecurityPosture(posture) => posture.node_id == envelope.origin,
         PeerEvent::SecurityEvents(events) => events.node_id == envelope.origin,
+        PeerEvent::DiscoveryDelta(delta) => {
+            delta.origin == envelope.origin && delta.validate().is_ok()
+        }
         PeerEvent::Unknown => false,
     }
 }
