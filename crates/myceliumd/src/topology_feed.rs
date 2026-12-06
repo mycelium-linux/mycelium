@@ -221,6 +221,65 @@ mod tests {
     }
 
     #[test]
+    fn repeated_observation_and_provenance_keeps_one_generation() {
+        let mut topology = Topology::empty();
+        topology.updated_from.push(Origin::new("device-a", "test"));
+        let mut feed = feed();
+        let first = feed.observe(topology.clone()).unwrap().clone();
+        for _ in 0..5 {
+            let duplicate = feed.observe(topology.clone()).unwrap().clone();
+            assert_eq!(duplicate.sequence, first.sequence);
+            assert_eq!(duplicate.generation, first.generation);
+        }
+        let read = feed.read_since(0, 32);
+        assert_eq!(read.events.len(), 1);
+        assert_eq!(read.events[0].provenance.len(), 1);
+        assert_eq!(read.events[0].topology.updated_from.len(), 1);
+    }
+
+    #[test]
+    fn current_service_is_retained_while_expiry_metadata_advances() {
+        use mycelium_core::{Observation, ServiceAdvertisement};
+        use std::collections::BTreeSet;
+
+        let advertisement = |seen: u64, ttl: u32| ServiceAdvertisement {
+            instance: "printer".into(),
+            service_type: "_ipp._tcp".into(),
+            domain: "local".into(),
+            target: None,
+            addresses: BTreeSet::new(),
+            port: Some(631),
+            txt: BTreeSet::new(),
+            interface: None,
+            ttl: Some(ttl),
+            first_seen: 10,
+            last_seen: seen,
+            origins: BTreeSet::new(),
+        };
+        let mut topology = Topology::empty();
+        topology.observe_all([Observation::ServiceAdvertisement {
+            advertisement: advertisement(10, 30),
+            origin: Origin::new("observer", "test"),
+        }]);
+        let mut feed = feed();
+        let first = feed.observe(topology.clone()).unwrap().clone();
+        assert_eq!(first.topology.advertisements.len(), 1);
+        let duplicate = feed.observe(topology.clone()).unwrap().clone();
+        assert_eq!(duplicate.sequence, first.sequence);
+
+        topology.observe_all([Observation::ServiceAdvertisement {
+            advertisement: advertisement(20, 10),
+            origin: Origin::new("observer", "test"),
+        }]);
+        let refreshed = feed.observe(topology).unwrap().clone();
+        assert_eq!(refreshed.sequence, first.sequence + 1);
+        let service = refreshed.topology.advertisements.values().next().unwrap();
+        assert_eq!(service.last_seen, 20);
+        assert_eq!(service.ttl, Some(10));
+        assert_eq!(service.port, Some(631));
+    }
+
+    #[test]
     fn oversized_provenance_is_trimmed_before_publish() {
         let mut topology = Topology::empty();
         for index in 0..(MAX_UPDATED_FROM + 7) {
