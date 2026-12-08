@@ -21,7 +21,8 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
-use tokio::net::TcpListener;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::TlsAcceptor;
 
 const MAX_BODY_BYTES: usize = 32 * 1024 * 1024;
@@ -170,6 +171,10 @@ pub async fn run_with_options(
         client: reqwest::Client::builder()
             .timeout(Duration::from_secs(300))
             .pool_max_idle_per_host(64)
+            // A reverse proxy must relay redirects, not consume them: Jupyter's
+            // login sets its session cookie on a 302. Following it here would
+            // hide both the cookie and the redirect from the browser.
+            .redirect(reqwest::redirect::Policy::none())
             .build()?,
         table: table.clone(),
         services,
@@ -520,6 +525,9 @@ async fn proxy(State(state): State<FrontdoorState>, request: Request<Body>) -> R
     if targets.is_empty() {
         return text(StatusCode::SERVICE_UNAVAILABLE, "no backend for route");
     }
+    if is_websocket_upgrade(&request) {
+        return proxy_websocket(&state, request, &route, targets, &host).await;
+    }
 
     let method = request.method().clone();
     let uri = request.uri().clone();
@@ -554,6 +562,9 @@ async fn proxy(State(state): State<FrontdoorState>, request: Request<Body>) -> R
                 continue;
             }
             forwarded = forwarded.header(name, value);
+        }
+        if route.preserve_host {
+            forwarded = forwarded.header("host", &host);
         }
         forwarded = forwarded
             .header("x-forwarded-host", &host)
@@ -612,6 +623,224 @@ async fn proxy(State(state): State<FrontdoorState>, request: Request<Body>) -> R
     } else {
         text(StatusCode::SERVICE_UNAVAILABLE, "no backend for route")
     }
+}
+
+
+/// A browser WebSocket handshake is a normal HTTP/1.1 request carrying
+/// `Connection: Upgrade` and `Upgrade: websocket`. The generic proxy below
+/// buffers the body and uses reqwest, which deliberately drops those headers;
+/// that is correct for ordinary requests but turns a kernel channel into a 400.
+fn is_websocket_upgrade(request: &Request<Body>) -> bool {
+    fn token_present(request: &Request<Body>, name: &str, wanted: &str) -> bool {
+        request
+            .headers()
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| {
+                value
+                    .split(',')
+                    .any(|part| part.trim().eq_ignore_ascii_case(wanted))
+            })
+    }
+    token_present(request, "upgrade", "websocket")
+        && token_present(request, "connection", "upgrade")
+}
+
+/// Bridge a client WebSocket upgrade to a plain-HTTP upstream. The frontdoor
+/// keeps the caller's credential for local targets and the route's credential
+/// for remote targets, forwards Origin and the WebSocket handshake headers, and
+/// preserves the original Host so the application's origin check sees the name
+/// the browser used. After the 101 both sides are raw byte streams.
+async fn proxy_websocket(
+    state: &FrontdoorState,
+    request: Request<Body>,
+    route: &Route,
+    targets: Vec<Target>,
+    host: &str,
+) -> Response<Body> {
+    let method = request.method().clone();
+    let uri = request.uri().clone();
+    let headers = request.headers().clone();
+    let caller_credential = headers
+        .get("authorization")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
+    let path = uri
+        .path_and_query()
+        .map(|value| value.as_str().to_owned())
+        .unwrap_or_else(|| "/".to_owned());
+    let client_upgrade = hyper::upgrade::on(request);
+
+    let mut last_error = None;
+    for target in targets {
+        if target.base.scheme() != "http" {
+            last_error = Some(format!(
+                "{} websocket upstream is not plain http",
+                target.base
+            ));
+            continue;
+        }
+        let Some(upstream_host) = target.base.host_str() else {
+            last_error = Some("websocket upstream has no host".to_owned());
+            continue;
+        };
+        let upstream_host = upstream_host.trim_start_matches('[').trim_end_matches(']');
+        let upstream_port = target.base.port_or_known_default().unwrap_or(80);
+        let upstream_addr = match upstream_host.parse::<std::net::IpAddr>() {
+            Ok(address) => std::net::SocketAddr::new(address, upstream_port),
+            Err(_) => match tokio::net::lookup_host((upstream_host, upstream_port)).await {
+                Ok(mut addresses) => match addresses.next() {
+                    Some(address) => address,
+                    None => {
+                        last_error = Some(format!("{} resolved to no address", target.base));
+                        continue;
+                    }
+                },
+                Err(error) => {
+                    last_error = Some(format!("{} resolve failed: {error}", target.base));
+                    continue;
+                }
+            },
+        };
+        let mut upstream = match TcpStream::connect(upstream_addr).await {
+            Ok(stream) => stream,
+            Err(error) => {
+                last_error = Some(format!("{} connect failed: {error}", target.base));
+                continue;
+            }
+        };
+
+        let mut handshake = format!("{} {} HTTP/1.1\r\n", method, path);
+        for (name, value) in &headers {
+            let name = name.as_str();
+            if name.eq_ignore_ascii_case("host")
+                || name.eq_ignore_ascii_case("authorization")
+                || name.eq_ignore_ascii_case("content-length")
+                || name.eq_ignore_ascii_case("transfer-encoding")
+            {
+                continue;
+            }
+            if let Ok(value) = value.to_str() {
+                handshake.push_str(&format!("{name}: {value}\r\n"));
+            }
+        }
+        match target_authorization(route, &target, caller_credential.as_deref()) {
+            Ok(Some(credential)) => {
+                handshake.push_str(&format!("authorization: {credential}\r\n"));
+            }
+            Ok(None) => {}
+            Err(error) => {
+                last_error = Some(error);
+                continue;
+            }
+        }
+        handshake.push_str(&format!("host: {host}\r\n"));
+        handshake.push_str(&format!("x-forwarded-host: {host}\r\n"));
+        handshake.push_str(&format!(
+            "x-forwarded-proto: {}\r\n\r\n",
+            state.forwarded_proto
+        ));
+        if let Err(error) = upstream.write_all(handshake.as_bytes()).await {
+            last_error = Some(format!("{} handshake write failed: {error}", target.base));
+            continue;
+        }
+        if let Err(error) = upstream.flush().await {
+            last_error = Some(format!("{} handshake flush failed: {error}", target.base));
+            continue;
+        }
+
+        let mut received = Vec::new();
+        let header_end = loop {
+            if received.len() > 64 * 1024 {
+                last_error = Some("websocket upstream headers exceeded bound".to_owned());
+                break None;
+            }
+            let mut chunk = [0u8; 4096];
+            match upstream.read(&mut chunk).await {
+                Ok(0) => {
+                    last_error = Some(format!("{} closed during handshake", target.base));
+                    break None;
+                }
+                Ok(read) => received.extend_from_slice(&chunk[..read]),
+                Err(error) => {
+                    last_error = Some(format!("{} handshake read failed: {error}", target.base));
+                    break None;
+                }
+            }
+            if let Some(position) = find_bytes(&received, b"\r\n\r\n") {
+                break Some(position + 4);
+            }
+        };
+        let Some(header_end) = header_end else {
+            continue;
+        };
+        let header_bytes = received[..header_end].to_vec();
+        let remainder = received[header_end..].to_vec();
+        let header_text = String::from_utf8_lossy(&header_bytes);
+        let mut lines = header_text.split("\r\n");
+        let status = lines
+            .next()
+            .and_then(|line| line.split_whitespace().nth(1))
+            .and_then(|value| value.parse::<u16>().ok())
+            .unwrap_or(0);
+        if status != 101 {
+            // This is an application decision (auth/origin/path), not a
+            // connect failure: relay the status and do not try another peer.
+            let status = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY);
+            return text(status, "upstream websocket rejected");
+        }
+        let mut builder = Response::builder().status(StatusCode::SWITCHING_PROTOCOLS);
+        for line in lines {
+            if line.is_empty() {
+                break;
+            }
+            let Some((name, value)) = line.split_once(':') else {
+                continue;
+            };
+            let name = name.trim();
+            let value = value.trim();
+            if name.eq_ignore_ascii_case("content-length")
+                || name.eq_ignore_ascii_case("transfer-encoding")
+            {
+                continue;
+            }
+            if let (Ok(name), Ok(value)) = (
+                axum::http::header::HeaderName::from_bytes(name.as_bytes()),
+                axum::http::header::HeaderValue::from_str(value),
+            ) {
+                builder = builder.header(name, value);
+            }
+        }
+        let response = match builder.body(Body::empty()) {
+            Ok(response) => response,
+            Err(error) => {
+                last_error = Some(format!("websocket response invalid: {error}"));
+                continue;
+            }
+        };
+        tokio::spawn(async move {
+            let Ok(client) = client_upgrade.await else {
+                return;
+            };
+            let mut client = TokioIo::new(client);
+            if !remainder.is_empty() && client.write_all(&remainder).await.is_err() {
+                return;
+            }
+            let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
+        });
+        return response;
+    }
+
+    if let Some(error) = last_error {
+        eprintln!("mycelium-frontdoor: websocket route {}: {error}", route.name);
+    }
+    text(StatusCode::BAD_GATEWAY, "upstream websocket unavailable")
+}
+
+fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
 }
 
 fn request_host(request: &Request<Body>) -> String {
@@ -964,6 +1193,7 @@ fn default_routes() -> Vec<Route> {
         name: "default".into(),
         hosts: vec!["*".into()],
         upstreams: vec!["http://127.0.0.1:4000".into()],
+        preserve_host: false,
         service_kind: None,
         remote_token_env: None,
         remote_token_file: None,
@@ -1011,6 +1241,7 @@ mod tests {
             name: "ai".into(),
             hosts: vec!["ai.myc".into()],
             upstreams: upstreams.iter().map(|url| (*url).into()).collect(),
+            preserve_host: false,
             service_kind: kind.map(str::to_owned),
             remote_token_env: None,
             remote_token_file: None,

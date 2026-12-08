@@ -2818,6 +2818,7 @@ dependencies = [
  "axum",
  "fpl-resource-observation",
  "futures-util",
+ "hyper",
  "hyper-util",
  "mycelium-dns-policy",
  "mycelium-ingress",

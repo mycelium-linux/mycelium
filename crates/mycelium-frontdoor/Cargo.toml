@@ -14,6 +14,7 @@ mycelium-ingress = { path = "../mycelium-ingress" }
 axum = "0.8"
 fpl-resource-observation.workspace = true
 futures-util = "0.3"
+hyper = { version = "1", features = ["http1"] }
 hyper-util.workspace = true
 reqwest = { workspace = true, features = ["stream"] }
 mycelium-dns-policy.workspace = true

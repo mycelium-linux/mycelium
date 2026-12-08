@@ -14,6 +14,10 @@ pub struct Route {
     /// and before public fallbacks. Omit for a discovery-only route.
     #[serde(default, rename = "upstream", deserialize_with = "one_or_many")]
     pub upstreams: Vec<String>,
+    /// Preserve the caller's Host header instead of letting the upstream URL
+    /// supply it. Applications that set host-scoped cookies use this.
+    #[serde(default)]
+    pub preserve_host: bool,
     /// Mycelium service kind used for remote candidates, e.g. `ai`.
     #[serde(default)]
     pub service_kind: Option<String>,
