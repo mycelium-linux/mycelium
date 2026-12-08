@@ -10,5 +10,5 @@ if [ "${JUPYTERLAB_PURGE_DATA:-0}" = "1" ]; then
   exit 0
 fi
 rm -rf "$RUNTIME" "$VENV" "$VENV.next" "$VENV.previous" "$CONFIG" "$TOKEN_FILE" "$LEASE_MANIFEST" "$VENV_PY_FILE" "$JUPYTER_PID" "$LEASE_PID" "$LOGS"
-find "$STATE" -mindepth 1 -maxdepth 1 ! -name principals -exec rm -rf {} +
+find "$STATE" -mindepth 1 -maxdepth 1 ! -name principals ! -name receipt.json ! -name versions -exec rm -rf {} +
 log "uninstalled; notebook data preserved at $NOTEBOOK_ROOT"
