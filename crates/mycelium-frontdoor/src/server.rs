@@ -541,6 +541,26 @@ async fn proxy(State(state): State<FrontdoorState>, request: Request<Body>) -> R
         Err(_) => return text(StatusCode::PAYLOAD_TOO_LARGE, "request body too large"),
     };
     let metering = usage::classify(uri.path(), &body);
+    let client = match route.proxy.as_deref() {
+        Some(proxy) => {
+            let proxy = match reqwest::Proxy::all(proxy) {
+                Ok(proxy) => proxy,
+                Err(_) => {
+                    return text(StatusCode::BAD_GATEWAY, "The app proxy is invalid.");
+                }
+            };
+            match reqwest::Client::builder().proxy(proxy).build() {
+                Ok(client) => client,
+                Err(_) => {
+                    return text(
+                        StatusCode::BAD_GATEWAY,
+                        "The app proxy could not be created.",
+                    );
+                }
+            }
+        }
+        None => state.client.clone(),
+    };
 
     let mut last_error = None;
     for target in targets {
@@ -554,7 +574,7 @@ async fn proxy(State(state): State<FrontdoorState>, request: Request<Body>) -> R
                 payload = Bytes::from(rewritten);
             }
         }
-        let mut forwarded = state.client.request(method.clone(), url);
+        let mut forwarded = client.request(method.clone(), url);
         for (name, value) in &headers {
             // Authorization is decided per target: a credential minted for the
             // local frontdoor must not be replayed to an unknown peer.
@@ -624,7 +644,6 @@ async fn proxy(State(state): State<FrontdoorState>, request: Request<Body>) -> R
         text(StatusCode::SERVICE_UNAVAILABLE, "no backend for route")
     }
 }
-
 
 /// A browser WebSocket handshake is a normal HTTP/1.1 request carrying
 /// `Connection: Upgrade` and `Upgrade: websocket`. The generic proxy below
@@ -702,7 +721,7 @@ async fn proxy_websocket(
                 }
             },
         };
-        let mut upstream = match TcpStream::connect(upstream_addr).await {
+        let mut upstream = match connect_websocket_upstream(route, &target, upstream_addr).await {
             Ok(stream) => stream,
             Err(error) => {
                 last_error = Some(format!("{} connect failed: {error}", target.base));
@@ -832,9 +851,85 @@ async fn proxy_websocket(
     }
 
     if let Some(error) = last_error {
-        eprintln!("mycelium-frontdoor: websocket route {}: {error}", route.name);
+        eprintln!(
+            "mycelium-frontdoor: websocket route {}: {error}",
+            route.name
+        );
     }
     text(StatusCode::BAD_GATEWAY, "upstream websocket unavailable")
+}
+
+/// Open a WebSocket upstream, optionally through the route's loopback CONNECT
+/// proxy (the existing mycelium/service/1 adapter). Without a proxy this is the
+/// original direct TCP connection.
+async fn connect_websocket_upstream(
+    route: &Route,
+    target: &Target,
+    direct: std::net::SocketAddr,
+) -> Result<TcpStream, String> {
+    let Some(proxy) = route.proxy.as_deref() else {
+        return TcpStream::connect(direct)
+            .await
+            .map_err(|error| error.to_string());
+    };
+    let proxy_url = reqwest::Url::parse(proxy).map_err(|error| error.to_string())?;
+    let proxy_host = proxy_url
+        .host_str()
+        .ok_or_else(|| "proxy has no host".to_string())?
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_owned();
+    let proxy_port = proxy_url
+        .port_or_known_default()
+        .ok_or_else(|| "proxy has no port".to_string())?;
+    let proxy_addr = match proxy_host.parse::<std::net::IpAddr>() {
+        Ok(address) => std::net::SocketAddr::new(address, proxy_port),
+        Err(_) => tokio::net::lookup_host((proxy_host.as_str(), proxy_port))
+            .await
+            .map_err(|error| error.to_string())?
+            .next()
+            .ok_or_else(|| "proxy resolved to no address".to_string())?,
+    };
+    let mut stream = TcpStream::connect(proxy_addr)
+        .await
+        .map_err(|error| error.to_string())?;
+    let upstream_host = target
+        .base
+        .host_str()
+        .ok_or_else(|| "upstream has no host".to_string())?;
+    let upstream_port = target.base.port_or_known_default().unwrap_or(80);
+    let authority = format!("{upstream_host}:{upstream_port}");
+    let request = format!("CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n\r\n");
+    stream
+        .write_all(request.as_bytes())
+        .await
+        .map_err(|error| error.to_string())?;
+    let mut received = Vec::new();
+    let mut chunk = [0u8; 1024];
+    while !received.windows(4).any(|window| window == b"\r\n\r\n") {
+        if received.len() > 16 * 1024 {
+            return Err("proxy CONNECT headers exceeded bound".into());
+        }
+        let read = stream
+            .read(&mut chunk)
+            .await
+            .map_err(|error| error.to_string())?;
+        if read == 0 {
+            return Err("proxy closed during CONNECT".into());
+        }
+        received.extend_from_slice(&chunk[..read]);
+    }
+    let text = String::from_utf8_lossy(&received);
+    let status = text
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .and_then(|value| value.parse::<u16>().ok())
+        .unwrap_or(0);
+    if status != 200 {
+        return Err(format!("proxy CONNECT returned {status}"));
+    }
+    Ok(stream)
 }
 
 fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
@@ -1197,6 +1292,7 @@ fn default_routes() -> Vec<Route> {
         service_kind: None,
         remote_token_env: None,
         remote_token_file: None,
+        proxy: None,
         priority: 0,
     }]
 }
@@ -1245,6 +1341,7 @@ mod tests {
             service_kind: kind.map(str::to_owned),
             remote_token_env: None,
             remote_token_file: None,
+            proxy: None,
             priority: 0,
         }
     }

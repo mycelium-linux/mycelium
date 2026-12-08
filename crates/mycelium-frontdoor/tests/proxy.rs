@@ -489,3 +489,209 @@ esac
     let _ = fs::remove_dir_all(dir);
     Ok(())
 }
+
+#[tokio::test]
+async fn route_proxy_uses_connect_and_preserves_host() -> Result<(), Box<dyn std::error::Error>> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let upstream = TcpListener::bind("127.0.0.1:0").await?;
+    let upstream_addr = upstream.local_addr()?;
+    let upstream_handle = tokio::spawn(async move {
+        axum::serve(
+            upstream,
+            Router::new().route(
+                "/hello",
+                get(|headers: axum::http::HeaderMap| async move {
+                    let host = headers
+                        .get("host")
+                        .and_then(|value| value.to_str().ok())
+                        .unwrap_or_default()
+                        .to_owned();
+                    Json(json!({"host": host}))
+                }),
+            ),
+        )
+        .await
+        .expect("upstream serve should succeed");
+    });
+
+    let proxy = TcpListener::bind("127.0.0.1:0").await?;
+    let proxy_addr = proxy.local_addr()?;
+    let proxy_handle = tokio::spawn(async move {
+        while let Ok((mut client, _)) = proxy.accept().await {
+            tokio::spawn(async move {
+                let mut buffer = vec![0u8; 4096];
+                let read = client.read(&mut buffer).await.unwrap_or(0);
+                let text = String::from_utf8_lossy(&buffer[..read]);
+                let request_line = text.lines().next().unwrap_or_default();
+                let mut parts = request_line.split_whitespace();
+                let method = parts.next().unwrap_or_default();
+                let authority = parts.next().unwrap_or_default();
+                let port = reqwest::Url::parse(authority)
+                    .ok()
+                    .and_then(|url| url.port_or_known_default())
+                    .expect("proxy target port");
+                let mut upstream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+                    .await
+                    .expect("proxy upstream connect");
+                if method == "CONNECT" {
+                    client
+                        .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                        .await
+                        .expect("proxy ack");
+                } else {
+                    upstream
+                        .write_all(&buffer[..read])
+                        .await
+                        .expect("proxy forward request");
+                }
+                let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
+            });
+        }
+    });
+
+    let route_path = temp_path("route-proxy");
+    fs::write(
+        &route_path,
+        format!(
+            r#"{{
+              "routes": [
+                {{
+                  "name": "notebooks-l7",
+                  "hosts": ["notebooks.myc"],
+                  "upstream": "http://notebooks.myc:{}",
+                  "proxy": "http://127.0.0.1:{}",
+                  "preserve_host": true
+                }}
+              ]
+            }}"#,
+            upstream_addr.port(),
+            proxy_addr.port()
+        ),
+    )?;
+    let (frontdoor_addr, frontdoor) = start_frontdoor(route_path.clone(), None).await?;
+    let client = Client::new();
+    assert!(wait_health(&frontdoor_addr, &client).await);
+    let response = client
+        .get(format!("http://127.0.0.1:{}/hello", frontdoor_addr.port()))
+        .header("host", "notebooks.myc")
+        .send()
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: serde_json::Value = response.json().await?;
+    assert_eq!(body["host"], json!("notebooks.myc"));
+
+    frontdoor.abort();
+    upstream_handle.abort();
+    proxy_handle.abort();
+    let _ = fs::remove_file(route_path);
+    Ok(())
+}
+
+#[tokio::test]
+async fn route_proxy_carries_websocket_upgrade() -> Result<(), Box<dyn std::error::Error>> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let upstream = TcpListener::bind("127.0.0.1:0").await?;
+    let upstream_addr = upstream.local_addr()?;
+    let upstream_handle = tokio::spawn(async move {
+        let (mut socket, _) = upstream.accept().await.expect("ws upstream accept");
+        let mut headers = Vec::new();
+        let mut chunk = [0u8; 1024];
+        while !headers.windows(4).any(|window| window == b"\r\n\r\n") {
+            let read = socket.read(&mut chunk).await.expect("ws read headers");
+            if read == 0 {
+                return;
+            }
+            headers.extend_from_slice(&chunk[..read]);
+        }
+        socket
+            .write_all(
+                b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n",
+            )
+            .await
+            .expect("ws 101");
+        let read = socket.read(&mut chunk).await.expect("ws read frame");
+        socket.write_all(&chunk[..read]).await.expect("ws echo");
+    });
+
+    let proxy = TcpListener::bind("127.0.0.1:0").await?;
+    let proxy_addr = proxy.local_addr()?;
+    let proxy_handle = tokio::spawn(async move {
+        while let Ok((mut client, _)) = proxy.accept().await {
+            tokio::spawn(async move {
+                let mut buffer = vec![0u8; 4096];
+                let read = client.read(&mut buffer).await.unwrap_or(0);
+                let text = String::from_utf8_lossy(&buffer[..read]);
+                let request_line = text.lines().next().unwrap_or_default().to_owned();
+                let authority = request_line
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap_or_default()
+                    .to_owned();
+                let port = authority
+                    .rsplit_once(':')
+                    .and_then(|(_, port)| port.parse::<u16>().ok())
+                    .expect("proxy ws port");
+                let mut upstream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+                    .await
+                    .expect("proxy ws upstream");
+                client
+                    .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                    .await
+                    .expect("proxy ws ack");
+                let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
+            });
+        }
+    });
+
+    let route_path = temp_path("route-proxy-ws");
+    fs::write(
+        &route_path,
+        format!(
+            r#"{{
+              "routes": [
+                {{
+                  "name": "notebooks-l7",
+                  "hosts": ["notebooks.myc"],
+                  "upstream": "http://notebooks.myc:{}",
+                  "proxy": "http://127.0.0.1:{}",
+                  "preserve_host": true
+                }}
+              ]
+            }}"#,
+            upstream_addr.port(),
+            proxy_addr.port()
+        ),
+    )?;
+    let (frontdoor_addr, frontdoor) = start_frontdoor(route_path.clone(), None).await?;
+    let client = Client::new();
+    assert!(wait_health(&frontdoor_addr, &client).await);
+
+    let mut socket = tokio::net::TcpStream::connect(frontdoor_addr).await?;
+    socket
+        .write_all(
+            b"GET /ws HTTP/1.1\r\nHost: notebooks.myc\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n",
+        )
+        .await?;
+    let mut headers = Vec::new();
+    let mut chunk = [0u8; 1024];
+    while !headers.windows(4).any(|window| window == b"\r\n\r\n") {
+        let read = socket.read(&mut chunk).await?;
+        if read == 0 {
+            return Err("frontdoor closed during ws handshake".into());
+        }
+        headers.extend_from_slice(&chunk[..read]);
+    }
+    assert!(String::from_utf8_lossy(&headers).starts_with("HTTP/1.1 101"));
+    socket.write_all(b"ping").await?;
+    let mut echo = [0u8; 4];
+    socket.read_exact(&mut echo).await?;
+    assert_eq!(&echo, b"ping");
+
+    frontdoor.abort();
+    upstream_handle.abort();
+    proxy_handle.abort();
+    let _ = fs::remove_file(route_path);
+    Ok(())
+}
