@@ -13,3 +13,25 @@ DNS, listeners or auth configuration.
 The Store/catalog owner accepts the signed manifest through the existing catalog
 interface. This recipe ships unsigned in the source tree; production entries are
 signed by the existing release/catalog trust path.
+
+## Distribution and signing (catalog-owner ack)
+
+- **Managed-install only.** The canonical interface is
+  `mycelium-linux/mycelium/packaging/managed/jupyterlab/`, reviewed through the
+  normal mycelium PR/CI and loaded with
+  `mycelium managed --catalog packaging/managed`.
+- **Not a Spore.** Do not add a Spore package or a signed `soil-store` index
+  entry for JupyterLab. A future optional launcher/UI facade is a separate task
+  and must not install or manage Jupyter.
+- No Spore `[catalog]`/`[presentation]` fields belong in this managed manifest.
+  Categories, keywords, icon, screenshots, license and homepage are a different
+  listing layer.
+- `requirements.lock` and `provenance.json` are evidence, not signed managed
+  manifest fields unless the canonical owner adds them.
+- This source manifest is intentionally unsigned. The existing release/catalog
+  trust owner must sign it with the existing key; `signer` and `signature` must
+  be non-empty for acceptance. Until the signer/signature scope is confirmed,
+  `platforms` and `provides` are review-only, not authority.
+- No secrets or tokens are stored in the manifest.
+- Upgrade/rollback command paths are implemented but have **not** been exercised
+  in the disposable canary; install/reopen/remove and data preservation were.

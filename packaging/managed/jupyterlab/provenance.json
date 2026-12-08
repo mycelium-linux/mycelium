@@ -28,6 +28,14 @@
     "recipe_edits_certificates": false,
     "recipe_edits_dns": false
   },
+  "manifest": {
+    "kind": "managed-install",
+    "is_spore": false,
+    "signed_in_source": false,
+    "requirements_and_provenance_are_evidence_only": true,
+    "platforms_provides_review_only_until_signature_scope_confirmed": true,
+    "upgrade_rollback_exercised": false
+  },
   "secrets": {
     "in_manifest": false,
     "token_generated_at_install": true,

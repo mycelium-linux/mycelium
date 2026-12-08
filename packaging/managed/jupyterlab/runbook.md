@@ -78,6 +78,18 @@ that could remove another Jupyter owner's lease.
 Set `JUPYTERLAB_PURGE_DATA=1` only when the notebook data is deliberately being
 destroyed.
 
+## Distribution, signing and status
+
+- Managed-install only; no Spore package, no separate `soil-store` index entry.
+- `requirements.lock` and `provenance.json` are evidence, not signed manifest
+  fields.
+- The source manifest is unsigned. The existing release/catalog trust owner must
+  sign it with `signer`/`signature` non-empty before managed apply or Store
+  one-click install. Until the accepted signature scope covers them,
+  `platforms`/`provides` are review-only.
+- Upgrade/rollback commands are implemented but not exercised in the disposable
+  canary; install/reopen/remove and data preservation were exercised.
+
 ## Common failures
 
 - `no native overlay address`: enrol/repair iroh-tun before installing.
