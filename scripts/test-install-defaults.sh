@@ -65,6 +65,7 @@ DRY_RUN=0
 ENABLE_UPDATES=yes
 RELEASE_CHANNEL=stable
 RELEASE_KEYS=deadbeef
+mkdir -p "$MYCELIUM_HOME"
 cat >"$MYCELIUM_HOME/release-source.json" <<JSON
 {"base":"https://example.invalid","channel":"stable","trusted_keys":["deadbeef"]}
 JSON
