@@ -688,6 +688,18 @@ setup_node() {
     repair_peer_service
 }
 
+persist_release_keys_env() {
+    [ -n "$RELEASE_KEYS" ] || return 0
+    node_env="$MYCELIUM_HOME/node.env"
+    [ -f "$node_env" ] || return 0
+    tmp="$node_env.release-keys.$$"
+    umask 077
+    grep -v '^MYCELIUM_RELEASE_KEYS=' "$node_env" >"$tmp" || true
+    printf 'MYCELIUM_RELEASE_KEYS=%s\n' "$RELEASE_KEYS" >>"$tmp"
+    chmod 600 "$tmp"
+    mv -f "$tmp" "$node_env"
+}
+
 retire_legacy_dns_agents() {
     if [ "$DRY_RUN" = 1 ]; then
         note "would retire legacy mycelium-dns-resolver user agents"
@@ -2489,6 +2501,7 @@ main() {
     install_mycelium
     write_release_source
     setup_node
+    persist_release_keys_env
     apply_update_policy
     if [ "$VPN" = yes ]; then run_component vpn install_vpn; fi
     if [ "$DNS" = yes ]; then run_component dns install_dns; fi
