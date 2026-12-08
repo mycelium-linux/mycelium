@@ -278,6 +278,7 @@ usage:
   mycelium update status [--channel CHANNEL] [--fleet] [--json]
   mycelium update report [--channel CHANNEL] [--json] [--fail-on-updates]
   mycelium update apply [--channel CHANNEL] [--path INSTALLED-BINARY] --write
+  mycelium update recover --write
   mycelium update fetch [--channel CHANNEL] [--source URL] --write
   mycelium update policy status [--json]
   mycelium update policy enable [--channel CHANNEL] [--minimum-age 15m] [--rollout-window 30m] [--retry-backoff 1h] --write
@@ -3166,6 +3167,9 @@ async fn update(args: &[String]) -> Result<Vec<String>, ClientError> {
     if args.first().map(String::as_str) == Some("auto-run") {
         return update_auto_run().await;
     }
+    if args.first().map(String::as_str) == Some("recover") {
+        return update_recover(args).await;
+    }
     let flags = parse_flags(args);
     let action = flags.rest.first().map(String::as_str).unwrap_or("status");
     let fail_on_updates = args.iter().any(|arg| arg == "--fail-on-updates");
@@ -3404,6 +3408,60 @@ fn update_policy_command(args: &[String]) -> Result<Vec<String>, ClientError> {
         },
         policy.channel
     )])
+}
+
+fn reconcile_activation_digest(
+    current: &str,
+    previous: Option<&str>,
+    candidate: Option<&str>,
+) -> &'static str {
+    if candidate == Some(current) {
+        "active"
+    } else if previous == Some(current) {
+        "rolled_back"
+    } else {
+        "unresolved"
+    }
+}
+
+async fn update_recover(args: &[String]) -> Result<Vec<String>, ClientError> {
+    if !args.iter().any(|arg| arg == "--write") {
+        return Err(ClientError::Rpc {
+            message: "update recovery requires --write".into(),
+            kind: "writes_not_permitted".into(),
+        });
+    }
+    let journal_path = update_state_dir().join("activation-journal.json");
+    let bytes = match std::fs::read(&journal_path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(vec!["no activation journal to recover".into()])
+        }
+        Err(error) => return Err(ClientError::Io(error)),
+    };
+    let mut journal: serde_json::Value =
+        serde_json::from_slice(&bytes).map_err(|error| err_usage(&error.to_string()))?;
+    let state = journal["state"].as_str().unwrap_or_default();
+    if state != "activating" {
+        return Ok(vec![format!("activation journal is already {state}")]);
+    }
+    let current = std::env::current_exe()
+        .ok()
+        .and_then(|path| std::fs::read(path).ok())
+        .map(|bytes| mycelium_peer_protocol::sha256_hex(&bytes))
+        .ok_or_else(|| err_usage("cannot read current executable for recovery"))?;
+    let previous = journal["previous_digest"].as_str();
+    let candidate = journal["candidate_digest"].as_str();
+    let reconciled = reconcile_activation_digest(&current, previous, candidate);
+    if reconciled == "unresolved" {
+        return Err(err_usage(
+            "current executable matches neither previous nor candidate; journal left activating for owner review",
+        ));
+    }
+    journal["state"] = serde_json::Value::String(reconciled.into());
+    journal["recovered_at"] = serde_json::Value::from(unix_now());
+    write_json_atomic(&journal_path, &journal)?;
+    Ok(vec![format!("reconciled activation journal: {reconciled}")])
 }
 
 async fn update_auto_run() -> Result<Vec<String>, ClientError> {
@@ -6698,6 +6756,22 @@ mod external_subcommand_tests {
 
 #[cfg(test)]
 mod ssh_command_tests {
+    #[test]
+    fn activation_recovery_requires_known_digest() {
+        assert_eq!(
+            reconcile_activation_digest("candidate", Some("previous"), Some("candidate")),
+            "active"
+        );
+        assert_eq!(
+            reconcile_activation_digest("previous", Some("previous"), Some("candidate")),
+            "rolled_back"
+        );
+        assert_eq!(
+            reconcile_activation_digest("other", Some("previous"), Some("candidate")),
+            "unresolved"
+        );
+    }
+
     #[test]
     fn self_check_reports_compiled_transport_capability() {
         let value = super::self_check();
