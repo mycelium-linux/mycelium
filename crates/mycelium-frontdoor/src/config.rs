@@ -14,13 +14,14 @@ pub struct Route {
     /// and before public fallbacks. Omit for a discovery-only route.
     #[serde(default, rename = "upstream", deserialize_with = "one_or_many")]
     pub upstreams: Vec<String>,
-    /// Preserve the caller's Host header instead of letting the upstream URL
-    /// supply it. Applications that set host-scoped cookies use this.
-    #[serde(default)]
-    pub preserve_host: bool,
     /// Mycelium service kind used for remote candidates, e.g. `ai`.
     #[serde(default)]
     pub service_kind: Option<String>,
+    /// Preserve the caller's Host header when forwarding. Needed by a Spore
+    /// whose own HTTP surface enforces its declared `*.myc` host and cannot
+    /// accept the upstream authority. Opt-in per configured route.
+    #[serde(default)]
+    pub preserve_host: bool,
     /// Environment variable holding the bearer token for remote candidates.
     /// The caller's local token is never forwarded to a discovered peer.
     #[serde(default)]
@@ -29,6 +30,11 @@ pub struct Route {
     /// service manager cannot pass an environment file (launchd).
     #[serde(default)]
     pub remote_token_file: Option<PathBuf>,
+    /// Optional loopback HTTP CONNECT proxy used for this route only. This is
+    /// how a normal frontdoor route can use the existing myceliumd
+    /// `mycelium/service/1` stream without exposing SOCKS to the browser.
+    #[serde(default)]
+    pub proxy: Option<String>,
     #[serde(default)]
     pub priority: i32,
 }
@@ -154,7 +160,10 @@ impl FrontdoorConfig {
     }
 
     pub fn validate(&self) -> Result<(), ConfigError> {
-        if self.routes.is_empty() {
+        // Discovery can be the only source of routes. A static route still
+        // validates below; an empty table is valid only when a catalog exists
+        // to derive names from.
+        if self.routes.is_empty() && self.mycelium_bin.is_none() {
             return Err(ConfigError::Validation("no routes configured".into()));
         }
         if !(5..=3600).contains(&self.service_refresh_secs) {
@@ -212,6 +221,45 @@ impl FrontdoorConfig {
                     )));
                 }
             }
+            if let Some(proxy) = &route.proxy {
+                let url = reqwest::Url::parse(proxy).map_err(|_| {
+                    ConfigError::Validation(format!(
+                        "route `{}` has an invalid proxy URL",
+                        route.name
+                    ))
+                })?;
+                if url.scheme() != "http" {
+                    return Err(ConfigError::Validation(format!(
+                        "route `{}` proxy must be an http:// loopback URL",
+                        route.name
+                    )));
+                }
+                if url.path() != "/" || url.query().is_some() || url.fragment().is_some() {
+                    return Err(ConfigError::Validation(format!(
+                        "route `{}` proxy must not have a path, query or fragment",
+                        route.name
+                    )));
+                }
+                let host = url.host_str().ok_or_else(|| {
+                    ConfigError::Validation(format!("route `{}` proxy has no host", route.name))
+                })?;
+                let loopback = host.eq_ignore_ascii_case("localhost")
+                    || host
+                        .parse::<std::net::IpAddr>()
+                        .is_ok_and(|address| address.is_loopback());
+                if !loopback {
+                    return Err(ConfigError::Validation(format!(
+                        "route `{}` proxy must be loopback",
+                        route.name
+                    )));
+                }
+                if url.port().is_none() {
+                    return Err(ConfigError::Validation(format!(
+                        "route `{}` proxy must name a port",
+                        route.name
+                    )));
+                }
+            }
             if let Some(kind) = &route.service_kind {
                 if kind.is_empty()
                     || kind.len() > 128
@@ -264,6 +312,41 @@ impl FrontdoorConfig {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn route_proxy_must_be_loopback_http_with_port() {
+        let mut route = Route {
+            name: "notebooks".into(),
+            hosts: vec!["notebooks.myc".into()],
+            upstreams: vec!["https://notebooks.myc".into()],
+            service_kind: None,
+            preserve_host: true,
+            remote_token_env: None,
+            remote_token_file: None,
+            proxy: Some("http://127.0.0.1:1080".into()),
+            priority: 0,
+        };
+        assert!(FrontdoorConfig {
+            routes: vec![route.clone()],
+            ..FrontdoorConfig::default()
+        }
+        .validate()
+        .is_ok());
+        route.proxy = Some("http://192.168.2.1:1080".into());
+        assert!(FrontdoorConfig {
+            routes: vec![route.clone()],
+            ..FrontdoorConfig::default()
+        }
+        .validate()
+        .is_err());
+        route.proxy = Some("socks5://127.0.0.1:1080".into());
+        assert!(FrontdoorConfig {
+            routes: vec![route],
+            ..FrontdoorConfig::default()
+        }
+        .validate()
+        .is_err());
+    }
+
     use super::*;
 
     fn config(json: &str) -> FrontdoorConfig {
@@ -338,6 +421,19 @@ mod tests {
             }"#,
         );
         assert!(valid.validate().is_ok());
+    }
+
+    #[test]
+    fn discovery_can_be_the_only_route_source() {
+        let discovery_only = config(
+            r#"{
+                "mycelium_bin": "/Users/example/.local/bin/mycelium",
+                "routes": []
+            }"#,
+        );
+        assert!(discovery_only.validate().is_ok());
+        let static_only = config(r#"{"routes": []}"#);
+        assert!(static_only.validate().is_err());
     }
 
     #[test]

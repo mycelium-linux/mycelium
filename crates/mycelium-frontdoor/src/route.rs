@@ -98,6 +98,7 @@ fn derive(configured: &[Route], index: &ServiceIndex) -> Vec<Route> {
             service_kind: Some(kind.clone()),
             remote_token_env: None,
             remote_token_file: None,
+            proxy: None,
             priority: 0,
         })
         .collect()
@@ -151,6 +152,7 @@ mod tests {
             service_kind: None,
             remote_token_env: None,
             remote_token_file: None,
+            proxy: None,
             priority,
         }
     }

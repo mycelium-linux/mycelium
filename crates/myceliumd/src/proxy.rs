@@ -41,6 +41,25 @@ pub trait TargetResolver: Send + Sync {
     async fn resolve(&self, host: &str, port: u16) -> Option<ProxyTarget>;
 }
 
+/// One explicitly permitted service-name -> loopback target mapping.
+///
+/// The client resolver maps the service name to the authenticated peer; the
+/// serving peer only accepts the exact loopback host/port listed here.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServiceTargetRule {
+    /// Service name as requested through the proxy, e.g. `notebooks.myc`.
+    pub name: String,
+    /// Optional canonical peer endpoint id. Normally omitted so the name is
+    /// resolved from the live service lease/catalog.
+    #[serde(default)]
+    pub peer: Option<String>,
+    /// Loopback host the serving peer may dial. Only loopback is valid.
+    pub host: String,
+    /// Loopback port the serving peer may dial.
+    pub port: u16,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProxyConfig {
@@ -62,6 +81,10 @@ pub struct ProxyConfig {
     /// a misconfigured listener cannot become an open relay.
     #[serde(default)]
     pub allow_loopback_targets: bool,
+    /// Explicit service-name/target pairs. When non-empty, the serving side
+    /// accepts only these exact loopback host:port targets.
+    #[serde(default)]
+    pub service_targets: Vec<ServiceTargetRule>,
 }
 
 fn default_listen() -> String {
@@ -76,6 +99,7 @@ impl Default for ProxyConfig {
             port: None,
             public_relays: false,
             allow_loopback_targets: false,
+            service_targets: Vec::new(),
         }
     }
 }
@@ -92,7 +116,43 @@ impl ProxyConfig {
         if listen.port() == 0 {
             return Err("proxy listener port must not be 0".into());
         }
+        let mut names = std::collections::HashSet::new();
+        for target in &self.service_targets {
+            if target.name.trim().is_empty()
+                || target.name.len() > 253
+                || target
+                    .name
+                    .bytes()
+                    .any(|byte| !(byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'.'))
+            {
+                return Err("service target name is invalid".into());
+            }
+            if !names.insert(target.name.to_ascii_lowercase()) {
+                return Err(format!("duplicate service target `{}`", target.name));
+            }
+            if target.port == 0 {
+                return Err(format!("service target `{}` has port 0", target.name));
+            }
+            let host: std::net::IpAddr = target.host.parse().map_err(|_| {
+                format!(
+                    "service target `{}` host must be an IP address",
+                    target.name
+                )
+            })?;
+            if !host.is_loopback() {
+                return Err(format!(
+                    "service target `{}` host must be loopback",
+                    target.name
+                ));
+            }
+        }
         Ok(())
+    }
+
+    pub fn target_for(&self, name: &str, port: u16) -> Option<&ServiceTargetRule> {
+        self.service_targets
+            .iter()
+            .find(|target| target.name.eq_ignore_ascii_case(name) && target.port == port)
     }
 }
 
@@ -161,6 +221,7 @@ pub async fn bind_service_endpoint(
 pub async fn serve_connection(
     connection: iroh::endpoint::Connection,
     allow_loopback_targets: bool,
+    allowed_targets: &[ServiceTargetRule],
 ) -> Result<(), String> {
     let (mut send, mut recv) = connection
         .accept_bi()
@@ -178,6 +239,18 @@ pub async fn serve_connection(
         let _ = send.write_all(&[ACK_REFUSED]).await;
         let _ = send.finish();
         return Err(error.to_string());
+    }
+    if !allowed_targets.is_empty()
+        && !allowed_targets.iter().any(|target| {
+            target.host.eq_ignore_ascii_case(&request.host) && target.port == request.port
+        })
+    {
+        let _ = send.write_all(&[ACK_REFUSED]).await;
+        let _ = send.finish();
+        return Err(format!(
+            "service target {}:{} is not explicitly permitted",
+            request.host, request.port
+        ));
     }
     // Only loopback targets survive validation above, so bind to that address.
     let address = format!("{}:{}", request.host, request.port);
@@ -266,17 +339,22 @@ pub async fn start(
     }
     let endpoint = bind_service_endpoint(&home, &config).await?;
     let allow_loopback = config.allow_loopback_targets;
+    let allowed_targets = Arc::new(config.service_targets.clone());
 
     // Serving loop: accept peer relay sessions and bridge them to loopback.
     {
         let endpoint = endpoint.clone();
+        let allowed_targets = allowed_targets.clone();
         tokio::spawn(async move {
             while let Some(incoming) = endpoint.accept().await {
+                let allowed_targets = allowed_targets.clone();
                 tokio::spawn(async move {
                     let Ok(connection) = incoming.await else {
                         return;
                     };
-                    if let Err(error) = serve_connection(connection, allow_loopback).await {
+                    if let Err(error) =
+                        serve_connection(connection, allow_loopback, &allowed_targets).await
+                    {
                         eprintln!("myceliumd: service relay: {error}");
                     }
                 });
@@ -318,16 +396,25 @@ async fn handle_client(
         .read_exact(&mut first)
         .await
         .map_err(|error| format!("proxy handshake: {error}"))?;
-    let (host, port) = if first[0] == 0x05 {
-        read_socks5_target(&mut client).await?
+    let (host, port, initial) = if first[0] == 0x05 {
+        let (host, port) = read_socks5_target(&mut client).await?;
+        (host, port, Vec::new())
+    } else if first[0] == b'C' {
+        let (host, port) = read_http_connect(&mut client, first[0]).await?;
+        (host, port, Vec::new())
     } else {
-        read_http_connect(&mut client, first[0]).await?
+        read_http_forward(&mut client, first[0]).await?
     };
     let target = resolver
         .resolve(&host, port)
         .await
         .ok_or_else(|| format!("no .myc target for {host}:{port}"))?;
     let mut peer = dial_service(&endpoint, &target).await?;
+    if !initial.is_empty() {
+        peer.write_all(&initial)
+            .await
+            .map_err(|error| format!("proxy initial request: {error}"))?;
+    }
     tokio::io::copy_bidirectional(&mut client, &mut peer)
         .await
         .map_err(|error| format!("proxy relay: {error}"))?;
@@ -461,6 +548,65 @@ async fn read_http_connect(
     Ok((host.to_string(), port))
 }
 
+/// Minimal forward-proxy request. reqwest uses absolute-form HTTP requests when
+/// an upstream is plain `http://`; the target name/port comes from the request
+/// line, while the original request bytes are replayed to the service stream.
+#[cfg(feature = "iroh-sync")]
+async fn read_http_forward(
+    client: &mut tokio::net::TcpStream,
+    first: u8,
+) -> Result<(String, u16, Vec<u8>), String> {
+    let mut buffer = vec![first];
+    let mut chunk = [0u8; 4096];
+    while !buffer.windows(4).any(|window| window == b"\r\n\r\n") && buffer.len() < 16 * 1024 {
+        let read = client
+            .read(&mut chunk)
+            .await
+            .map_err(|error| format!("http forward: {error}"))?;
+        if read == 0 {
+            break;
+        }
+        buffer.extend_from_slice(&chunk[..read]);
+    }
+    let text = String::from_utf8_lossy(&buffer);
+    let request_line = text.lines().next().unwrap_or_default();
+    let mut parts = request_line.split_whitespace();
+    let method = parts.next().ok_or("http forward has no method")?;
+    let authority = parts.next().ok_or("http forward has no URL")?;
+    if method == "CONNECT" {
+        return Err("http forward cannot use CONNECT".into());
+    }
+    let url = reqwest::Url::parse(authority)
+        .map_err(|_| "http forward target is not an absolute URL".to_string())?;
+    if url.scheme() != "http" {
+        return Err("http forward only supports absolute http URLs".into());
+    }
+    let host = url
+        .host_str()
+        .ok_or_else(|| "http forward target has no host".to_string())?
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_owned();
+    let port = url
+        .port_or_known_default()
+        .ok_or_else(|| "http forward target has no port".to_string())?;
+    // An origin server expects origin-form, not the proxy absolute-form that
+    // reqwest sent us. Keep every header/body byte after the request line.
+    let line_end = buffer
+        .windows(2)
+        .position(|window| window == b"\r\n")
+        .ok_or_else(|| "http forward has no request line".to_string())?;
+    let version = request_line.split_whitespace().nth(2).unwrap_or("HTTP/1.1");
+    let mut target = url.path().to_owned();
+    if let Some(query) = url.query() {
+        target.push('?');
+        target.push_str(query);
+    }
+    let mut rewritten = format!("{method} {target} {version}\r\n").into_bytes();
+    rewritten.extend_from_slice(&buffer[line_end + 2..]);
+    Ok((host, port, rewritten))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -472,6 +618,22 @@ mod tests {
         assert!(!config.enabled);
         assert!(!config.allow_loopback_targets);
         assert!(config.validate().is_ok());
+    }
+
+    #[test]
+    fn service_targets_are_explicit_and_loopback_only() {
+        let mut config = ProxyConfig::default();
+        config.service_targets = vec![ServiceTargetRule {
+            name: "notebooks.myc".into(),
+            peer: None,
+            host: "127.0.0.1".into(),
+            port: 443,
+        }];
+        assert!(config.validate().is_ok());
+        assert!(config.target_for("notebooks.myc", 443).is_some());
+        assert!(config.target_for("notebooks.myc", 444).is_none());
+        config.service_targets[0].host = "192.168.2.1".into();
+        assert!(config.validate().is_err());
     }
 
     #[test]

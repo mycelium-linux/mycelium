@@ -3342,18 +3342,85 @@ fn claim_daemon_lock(home: &std::path::Path) -> std::io::Result<std::fs::File> {
 /// Hints nominate a path only; reaching this resolver is not an access grant.
 #[cfg(feature = "iroh-sync")]
 struct MeshTargetResolver {
-    mesh: Arc<crate::peer::Mesh>,
+    daemon: Arc<Daemon>,
+    service_targets: Vec<crate::proxy::ServiceTargetRule>,
 }
 
 #[cfg(feature = "iroh-sync")]
 #[async_trait::async_trait]
 impl crate::proxy::TargetResolver for MeshTargetResolver {
     async fn resolve(&self, host: &str, port: u16) -> Option<crate::proxy::ProxyTarget> {
-        // The proxy is handed names, not addresses: DNS already published which
-        // machine owns an overlay address, and this maps the name back onto the
-        // peer that serves it. Strip the zone the local resolver actually
-        // publishes rather than a hardcoded one, so a renamed namespace keeps
-        // working. No local resolver means the default namespace.
+        // The proxy is handed names, not addresses. First handle an explicitly
+        // permitted L7 service target: the name resolves to the authenticated
+        // peer that owns the service lease, and only the configured loopback
+        // host/port is sent to that peer.
+        let requested = host.trim_end_matches('.').to_ascii_lowercase();
+        if let Some(rule) = self
+            .service_targets
+            .iter()
+            .find(|rule| rule.name.eq_ignore_ascii_case(&requested) && rule.port == port)
+            .cloned()
+        {
+            let peer = if let Some(explicit) = rule.peer.as_deref() {
+                iroh::EndpointAddr::new(explicit.parse().ok()?)
+            } else {
+                let node_id = {
+                    let topology = self.daemon.topology.lock().await;
+                    let naming =
+                        mycelium_dns_policy::settings::load_active(&crate::home_dir().join("dns"))
+                            .ok()
+                            .flatten();
+                    let catalog = crate::services::project_with_naming(&topology, naming.as_ref());
+                    catalog
+                        .observations
+                        .iter()
+                        .find(|observation| {
+                            let requested_label =
+                                requested.strip_suffix(".myc").unwrap_or(requested.as_str());
+                            observation.value.names.iter().any(|name| {
+                                let name = name.trim_end_matches('.');
+                                name.eq_ignore_ascii_case(&requested)
+                                    || name.eq_ignore_ascii_case(requested_label)
+                                    || name.eq_ignore_ascii_case(&rule.name)
+                                    || format!("{name}.myc").eq_ignore_ascii_case(&requested)
+                            })
+                        })
+                        .map(|observation| observation.provenance.observer.clone())?
+                };
+                let views = self.daemon.mesh.views().await;
+                let hints = self.daemon.mesh.sync_hints().await;
+                let view = views.iter().find(|view| {
+                    view.origin == node_id
+                        || view
+                            .hello
+                            .as_ref()
+                            .is_some_and(|hello| hello.node_id == node_id)
+                })?;
+                let hint = hints.iter().find(|hint| hint.node_id == view.origin)?;
+                let endpoint_id = hint.endpoint_id.parse().ok()?;
+                let mut peer = iroh::EndpointAddr::new(endpoint_id);
+                for address in &hint.direct_addresses {
+                    peer = peer.with_ip_addr(*address);
+                }
+                for relay in &hint.relay_urls {
+                    if let Ok(url) = relay.parse() {
+                        peer = peer.with_relay_url(url);
+                    }
+                }
+                peer
+            };
+            return Some(crate::proxy::ProxyTarget {
+                peer,
+                request: crate::service::ServiceRequest {
+                    host: rule.host,
+                    port: rule.port,
+                },
+            });
+        }
+
+        // Otherwise keep the existing node-name path. Strip the zone the local
+        // resolver actually publishes rather than a hardcoded one, so a renamed
+        // namespace keeps working. No local resolver means the default namespace.
         let suffix = mycelium_dns_policy::settings::load_active(&crate::home_dir().join("dns"))
             .ok()
             .flatten()
@@ -3369,8 +3436,8 @@ impl crate::proxy::TargetResolver for MeshTargetResolver {
         if label.is_empty() || label.contains('.') {
             return None;
         }
-        let views = self.mesh.views().await;
-        let hints = self.mesh.sync_hints().await;
+        let views = self.daemon.mesh.views().await;
+        let hints = self.daemon.mesh.sync_hints().await;
         for view in views {
             let Some(hello) = view.hello.as_ref() else {
                 continue;
@@ -3465,7 +3532,8 @@ pub async fn serve() -> std::io::Result<()> {
     match crate::proxy::load_config(&crate::home_dir()) {
         Ok(config) if config.enabled => {
             let resolver = Arc::new(MeshTargetResolver {
-                mesh: daemon.mesh.clone(),
+                daemon: daemon.clone(),
+                service_targets: config.service_targets.clone(),
             });
             if let Err(error) = crate::proxy::start(crate::home_dir(), config, resolver).await {
                 eprintln!("myceliumd: service proxy not started: {error}");
