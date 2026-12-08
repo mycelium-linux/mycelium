@@ -448,7 +448,10 @@ fetch_release() {
     RELEASE_CHANNEL=$(sed -n 's/.*"channel": *"\([^"]*\)".*/\1/p' <<<"$flat" | head -1)
     line=
     for target in $targets; do
-        line=$(grep -o '{[^{}]*}' <<<"$flat" | grep -F "\"target\": \"$target\"" | head -1)
+        # A release that does not carry this host's target is a normal refusal,
+        # not a shell failure. Without `|| true`, pipefail exits the whole
+        # installer before the explicit error below can explain why.
+        line=$(grep -o '{[^{}]*}' <<<"$flat" | grep -F "\"target\": \"$target\"" | head -1 || true)
         [ -z "$line" ] || break
     done
     archive=$(printf '%s' "$line" | sed -n 's/.*"archive": "\([^"]*\)".*/\1/p')

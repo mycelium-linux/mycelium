@@ -70,6 +70,22 @@ ok "reads the release channel from metadata"
 rm -rf "$RELEASE_DIR"
 RELEASE_DIR=
 
+bad=$WORK/bad-target
+cp -R "$release" "$bad"
+python3 - "$bad/release-metadata.json" <<'PY'
+import json, sys
+path = sys.argv[1]
+data = json.load(open(path))
+data["targets"][0]["target"] = "not-a-real-target"
+json.dump(data, open(path, "w"))
+PY
+if (RELEASE_VERSION=$version; RELEASE_BASE="file://$bad"; fetch_release) >"$WORK/bad-target.out" 2>"$WORK/bad-target.err"; then
+    fail "a release without the host target was accepted"
+fi
+grep -q 'release metadata has no archive for' "$WORK/bad-target.err" \
+    || fail "a missing host target exited without the explicit release error"
+ok "reports a release without the host target instead of exiting silently"
+
 bad=$WORK/bad
 cp -R "$release" "$bad"
 printf 'tampered\n' >>"$bad/$asset"
