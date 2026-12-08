@@ -1,38 +1,38 @@
 {
-  "id": "jupyterlab",
-  "title": "JupyterLab (optional)",
-  "version": "0.1.1",
   "channel": "beta",
-  "summary": "Optional JupyterLab service with a provisional Soil kernel and Lisp-style Soil syntax highlighting, per-principal notebook storage and existing Frontdoor/lease integration.",
+  "docs": {
+    "readme": "README.md",
+    "runbook": "runbook.md"
+  },
+  "id": "jupyterlab",
   "platforms": [
     "x86_64-unknown-linux-gnu",
     "aarch64-apple-darwin"
   ],
-  "requires": {
-    "root": false,
-    "network": true,
-    "credentials": [],
-    "commands": [
-      "python3",
-      "mycelium"
-    ]
-  },
   "provides": [
     "notebooks",
     "jupyterlab",
     "soil-kernel",
     "service:jupyter"
   ],
+  "requires": {
+    "commands": [
+      "python3",
+      "mycelium"
+    ],
+    "credentials": [],
+    "network": true,
+    "root": false
+  },
+  "signature": "85e42fe4f92d835f830b20001d6f88ba3f2efd46d4f7942e78fcee5d5d761065da1f3c2b2a7556e36c98a46d31206df6e533e4fe1a2ab5456c7af52564719f08",
+  "signer": "14f549457cc7e979037abc8cc7812d4cae92f9b3d104fde4f6e17b239ebeb0f8",
   "steps": {
     "check": "check.sh",
     "install": "install.sh",
-    "verify": "verify.sh",
-    "uninstall": "uninstall.sh"
+    "uninstall": "uninstall.sh",
+    "verify": "verify.sh"
   },
-  "docs": {
-    "runbook": "runbook.md",
-    "readme": "README.md"
-  },
-  "signer": "",
-  "signature": ""
+  "summary": "Optional JupyterLab service with a provisional Soil kernel and Lisp-style Soil syntax highlighting, per-principal notebook storage and existing Frontdoor/lease integration.",
+  "title": "JupyterLab (optional)",
+  "version": "0.1.1"
 }
