@@ -1,0 +1,35 @@
+{
+  "schema": "mycelium.mcp.provider.v1",
+  "id": "jupyter",
+  "version": "0.1.1",
+  "summary": "Authorized FPL Desktop Journals: typed list/create/read/edit cells with revision CAS and stable open URL.",
+  "tenant": "fpl",
+  "command": "/home/ajmwagar/src/jupyterlab-deploy-1209/journals-contract/jupyter-mcp-journals-ipc.py",
+  "environment": {
+    "JUPYTER_PROVIDER_FILE": "/home/ajmwagar/src/jupyterlab-deploy-1209/jupyter-mcp-provider.py",
+    "JUPYTER_URL": "http://100.80.85.86:8921",
+    "JUPYTER_PUBLIC_URL": "https://jupyter-fpl.myc",
+    "JUPYTER_ROOT": "/home/ajmwagar/.mycelium/managed/jupyterlab-fpl/principals/fpl/notebooks",
+    "JUPYTER_VFS_ROOT": "/home/ajmwagar/.local/share/fungos/desktops/fpl",
+    "JUPYTER_VFS_PREFIX": "",
+    "JUPYTER_DESKTOP": "fpl",
+    "JUPYTER_STATE": "/home/ajmwagar/.mycelium/managed/jupyterlab-fpl/mcp-state.json",
+    "JUPYTER_LOCK": "/home/ajmwagar/.mycelium/managed/jupyterlab-fpl/mcp-locks",
+    "JUPYTER_VFS_BIN": "/home/ajmwagar/.local/bin/fungos-vfs"
+  },
+  "credential": {
+    "read_ref": "geode://jupyter/{tenant}/{principal_key}-read",
+    "write_ref": "geode://jupyter/{tenant}/{principal_key}-write",
+    "read_purpose": "jupyter.read",
+    "write_purpose": "jupyter.write",
+    "read_env": "JUPYTER_TOKEN",
+    "write_env": "JUPYTER_TOKEN"
+  },
+  "operations": [
+    {"id":"list","method":"list","effect":"read","scope":"mcp:read","description":"List FPL journal notebooks","input_schema":{"type":"object","properties":{}}},
+    {"id":"read","method":"read","effect":"read","scope":"mcp:read","description":"Read typed cells with stable ids, revision and stable URL","input_schema":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}},
+    {"id":"open","method":"open","effect":"read","scope":"mcp:read","description":"Open typed cells and return the stable URL","input_schema":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}},
+    {"id":"create","method":"create","effect":"write","scope":"mcp:write","description":"Create a journal from markdown/Soil cells","input_schema":{"type":"object","properties":{"path":{"type":"string"},"cells":{"type":"array"}},"required":["path","cells"]}},
+    {"id":"edit","method":"edit","effect":"write","scope":"mcp:write","description":"Update one cell by id with revision CAS","input_schema":{"type":"object","properties":{"path":{"type":"string"},"revision":{"type":"string"},"cell_id":{"type":"string"},"source":{"type":"string"}},"required":["path","revision","cell_id","source"]}}
+  ]
+}

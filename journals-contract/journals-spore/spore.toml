@@ -1,0 +1,76 @@
+# Journals Spore package source. Existing Spore schema 1.
+# The live provider registration is the existing canonical MCP registry entry;
+# this package does not install a second registry or a second notebook store.
+schema = 1
+
+[spore]
+id = "dev.fungos.journals"
+name = "journals"
+version = "0.1.0"
+license = "MIT"
+summary = "Desktop-scoped typed Journals over the existing Jupyter provider and Git/VFS outbox"
+
+[engine]
+soil = ">=0.1"
+target = "wasm32-wasip2"
+abi = { journals = "0.1.0" }
+
+# Module/plugin build is owner-gated; see loam-plugin/plugin.wit and docs.
+# [module]
+# path = "module.wasm"
+
+[launch]
+default = "web"
+
+[[surfaces]]
+name = "web"
+kind = "web"
+
+[grants]
+"soil:journals.control" = "typed notebook list/create/read/edit with revision CAS"
+"soil:journals.session" = "stable Desktop-scoped open URL"
+"soil:journals.execution" = "separate execution receipts; not enabled by this provider slice"
+
+[denied]
+"wasi:filesystem" = ["host owns Desktop/VFS roots"]
+host = ["process", "secrets", "environment", "raw-filesystem"]
+
+[[actions]]
+id = "journals.list"
+title = "List journals"
+input = "soil:journals.control/list@0.1.0"
+requires = ["soil:journals.control"]
+callers = ["human", "agent"]
+expose = ["ui", "mcp"]
+idempotent = true
+
+[[actions]]
+id = "journals.create"
+title = "Create journal"
+input = "soil:journals.control/create@0.1.0"
+requires = ["soil:journals.control"]
+callers = ["human", "agent"]
+expose = ["ui", "mcp"]
+idempotent = false
+
+[[actions]]
+id = "journals.read"
+title = "Read journal"
+input = "soil:journals.control/open@0.1.0"
+requires = ["soil:journals.control"]
+callers = ["human", "agent"]
+expose = ["ui", "mcp"]
+idempotent = true
+
+[[actions]]
+id = "journals.edit"
+title = "Edit cell"
+input = "soil:journals.control/update-cell@0.1.0"
+requires = ["soil:journals.control"]
+callers = ["human", "agent"]
+expose = ["ui", "mcp"]
+idempotent = false
+
+[presentation]
+badge = "J"
+color = "#8b9dff"

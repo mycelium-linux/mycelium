@@ -1,0 +1,107 @@
+// Journals: typed notebook storage, revisioned cell control and execution receipts.
+//
+// Naming follows the existing Soil WIT convention (`soil:<domain>@<semver>`,
+// interfaces inside the package). There is no pre-existing journals WIT in the
+// inspected Soil/Loam/Theseus trees, so this is a proposed 0.1.0 contract, not
+// a claim of an accepted canonical package.
+package soil:journals@0.1.0;
+
+interface types {
+  enum source-kind {
+    markdown,
+    soil,
+  }
+
+  enum error {
+    denied,
+    not-found,
+    invalid,
+    stale,
+    over-budget,
+    unavailable,
+    io,
+  }
+
+  record cell {
+    id: string,
+    kind: source-kind,
+    source: string,
+    execution-count: option<u64>,
+    outputs: list<string>,
+  }
+
+  record notebook {
+    path: string,
+    revision: string,
+    cells: list<cell>,
+    open-url: string,
+  }
+
+  record summary {
+    path: string,
+    revision: string,
+    updated-at-ms: u64,
+    open-url: string,
+  }
+
+  record page {
+    notebooks: list<summary>,
+    next: option<string>,
+  }
+
+  record execution-receipt {
+    receipt-id: string,
+    path: string,
+    cell-id: option<string>,
+    revision: option<string>,
+    status: string,
+    started-at-ms: u64,
+    finished-at-ms: u64,
+    outputs: list<string>,
+    vfs-ref: option<string>,
+    open-url: string,
+  }
+}
+
+interface control {
+  use types.{cell, error, notebook, page};
+
+  list: func(prefix: string, cursor: option<string>, limit: u32) -> result<page, error>;
+  create: func(path: string, title: string) -> result<notebook, error>;
+  open: func(path: string) -> result<notebook, error>;
+  insert-cell: func(path: string, expected-revision: string, index: u32,
+                     kind: source-kind, source: string) -> result<notebook, error>;
+  update-cell: func(path: string, expected-revision: string, cell-id: string,
+                     source: string) -> result<notebook, error>;
+  move-cell: func(path: string, expected-revision: string, cell-id: string,
+                   index: u32) -> result<notebook, error>;
+  delete-cell: func(path: string, expected-revision: string, cell-id: string)
+    -> result<notebook, error>;
+}
+
+interface execution {
+  use types.{error, execution-receipt};
+
+  execute: func(path: string, expected-revision: string, cell-id: option<string>)
+    -> result<execution-receipt, error>;
+  receipts: func(path: string, limit: u32) -> result<list<execution-receipt>, error>;
+}
+
+interface session {
+  use types.{error};
+
+  descriptor: func() -> result<string, error>;
+  open-url: func(path: string) -> result<string, error>;
+}
+
+world journals-host {
+  import control;
+  import execution;
+  import session;
+}
+
+world guest {
+  import control;
+  import execution;
+  import session;
+}
