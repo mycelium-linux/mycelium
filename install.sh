@@ -1067,10 +1067,17 @@ export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 umask 022
 [ -e '$STATUS_PATH' ] || : >'$STATUS_PATH'
 chmod 644 '$STATUS_PATH' 2>/dev/null || true
+i=0
+while [ ! -S '$MYCELIUM_HOME/myceliumd.sock' ]; do
+  i=\$((i+1))
+  [ \$i -lt 300 ] || { echo "iroh-tun: myceliumd socket did not appear" >&2; exit 1; }
+  sleep 1
+done
 '$ROOT_LIBEXEC/iroh-tun' \\
   --tun '$tun' --mtu 1280 --refresh-secs 15 \\
   --secret "\$(cat '$key')" \\
-  --status-file '$STATUS_PATH' &
+  --status-file '$STATUS_PATH' \\
+  --mycelium '$ROOT_LIBEXEC/mycelium' &
 child=\$!
 # The tunnel owns the device; the address is this node's identity, so give it
 # to the interface as soon as it exists, then stay in the foreground so the

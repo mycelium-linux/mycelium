@@ -31,9 +31,9 @@ ok "install_vpn writes the external tunnel config with --write"
 # after a reboot/restart, and must not inherit a restrictive umask.
 grep -q 'umask 022' "$ROOT/install.sh" || fail "root wrapper has no deterministic umask"
 grep -Fq "chmod 644 '\$STATUS_PATH'" "$ROOT/install.sh" || fail "root wrapper does not make status readable"
-if awk '/iroh-tun-root.*<<EOF/{f=1} f{print} f&&/^EOF$/{exit}' "$ROOT/install.sh" | grep -q -- '--mycelium'; then
-    fail "root wrapper still depends on the user daemon socket at boot"
-fi
-ok "root wrapper makes status readable and does not require the user socket at boot"
+wrapper=$(awk '/iroh-tun-root.*<<EOF/{f=1} f{print} f&&/^EOF$/{exit}' "$ROOT/install.sh")
+printf '%s' "$wrapper" | grep -Fq -- '--mycelium' || fail "root wrapper lacks route source"
+printf '%s' "$wrapper" | grep -Fq 'myceliumd.sock' || fail "root wrapper lacks daemon wait"
+ok "root wrapper waits for the daemon and passes the route source at boot"
 
 printf 'all iroh-tun persistence tests passed\n'

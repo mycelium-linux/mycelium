@@ -72,6 +72,7 @@ pub fn wrapper(plan: &Plan) -> String {
     let overlay = &plan.overlay;
     let key = plan.key.display();
     let status = plan.status.display();
+    let state_home = plan.key.parent().unwrap_or_else(|| Path::new("/"));
     let mycelium_path = plan.mycelium();
     let iroh_tun_path = plan.iroh_tun();
     let mycelium = mycelium_path.display();
@@ -86,7 +87,7 @@ pub fn wrapper(plan: &Plan) -> String {
         )
     };
     format!(
-        "#!/bin/sh\nset -eu\nexport MYCELIUM_NO_AUTOSTART=1\nexport PATH=/usr/bin:/bin:/usr/sbin:/sbin\numask 022\n[ -e '{status}' ] || : >'{status}'\nchmod 644 '{status}' 2>/dev/null || true\n'{iroh_tun}' \\\n  --tun '{tun}' --mtu 1280 --refresh-secs 15 \\\n  --secret \"$(cat '{key}')\" \\\n  --status-file '{status}' &\nchild=$!\n{address_assign}\nif [ $assigned -ne 1 ]; then\n  echo \"iroh-tun: could not assign {overlay} to {tun}\" >&2\n  kill $child 2>/dev/null || true\n  exit 1\nfi\nwait $child\n"
+        "#!/bin/sh\nset -eu\nexport MYCELIUM_NO_AUTOSTART=1\nexport PATH=/usr/bin:/bin:/usr/sbin:/sbin\numask 022\n[ -e '{status}' ] || : >'{status}'\nchmod 644 '{status}' 2>/dev/null || true\nexport MYCELIUM_HOME='{state_home}'\ni=0\nwhile [ ! -S \"$MYCELIUM_HOME/myceliumd.sock\" ]; do\n  i=$((i+1))\n  [ $i -lt 300 ] || {{ echo \"iroh-tun: myceliumd socket did not appear\" >&2; exit 1; }}\n  sleep 1\ndone\n'{iroh_tun}' \\\n  --tun '{tun}' --mtu 1280 --refresh-secs 15 \\\n  --secret \"$(cat '{key}')\" \\\n  --status-file '{status}' \\\n  --mycelium '{mycelium}' &\nchild=$!\n{address_assign}\nif [ $assigned -ne 1 ]; then\n  echo \"iroh-tun: could not assign {overlay} to {tun}\" >&2\n  kill $child 2>/dev/null || true\n  exit 1\nfi\nwait $child\n"
     )
 }
 
@@ -135,10 +136,8 @@ mod tests {
         assert!(text.contains("wait $child"));
         assert!(text.contains("umask 022"));
         assert!(text.contains("chmod 644"));
-        assert!(
-            !text.contains("--mycelium"),
-            "privileged wrapper must not need the user daemon socket"
-        );
+        assert!(text.contains("--mycelium"));
+        assert!(text.contains("myceliumd.sock"));
         assert!(
             !text.contains("/Users/founder/.local/bin"),
             "root must not run user binaries"
