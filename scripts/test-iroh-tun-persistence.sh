@@ -34,6 +34,7 @@ grep -Fq "chmod 644 '\$STATUS_PATH'" "$ROOT/install.sh" || fail "root wrapper do
 wrapper=$(awk '/iroh-tun-root.*<<EOF/{f=1} f{print} f&&/^EOF$/{exit}' "$ROOT/install.sh")
 printf '%s' "$wrapper" | grep -Fq -- '--mycelium' || fail "root wrapper lacks route source"
 printf '%s' "$wrapper" | grep -Fq 'myceliumd.sock' || fail "root wrapper lacks daemon wait"
+printf '%s' "$wrapper" | grep -Fq 'services --json' || fail "root wrapper lacks catalog readiness wait"
 ok "root wrapper waits for the daemon and passes the route source at boot"
 
 printf 'all iroh-tun persistence tests passed\n'
