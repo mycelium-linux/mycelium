@@ -88,7 +88,7 @@ pub fn wrapper(plan: &Plan) -> String {
         )
     } else {
         format!(
-            "  ipbin=/usr/sbin/ip; [ -x \"$ipbin\" ] || ipbin=/sbin/ip\n  \"$ipbin\" tuntap add dev {tun} mode tun >/dev/null 2>&1 || true\n  \"$ipbin\" link set {tun} up >/dev/null 2>&1 || true\n  assigned=0\n  i=0\n  while [ $i -lt 600 ]; do\n    if \"$ipbin\" link show {tun} >/dev/null 2>&1 \\\n      && \"$ipbin\" -6 addr replace {overlay} dev {tun} >/dev/null 2>&1; then\n      assigned=1; break\n    fi\n    i=$((i+1)); sleep 0.1\n  done\n"
+            "  ipbin=/usr/sbin/ip; [ -x \"$ipbin\" ] || ipbin=/sbin/ip\n  assigned=0\n  i=0\n  while [ $i -lt 600 ]; do\n    if \"$ipbin\" link show {tun} >/dev/null 2>&1 \\\n      && \"$ipbin\" -6 addr replace {overlay} dev {tun} >/dev/null 2>&1; then\n      assigned=1; break\n    fi\n    i=$((i+1)); sleep 0.1\n  done\n"
         )
     };
     format!(

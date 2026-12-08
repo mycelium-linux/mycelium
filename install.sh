@@ -1108,10 +1108,6 @@ Darwin)
 Linux)
   ipbin=/usr/sbin/ip
   [ -x "\$ipbin" ] || ipbin=/sbin/ip
-  # The child may need longer than a few seconds on boot; create the tun first
-  # so address assignment is not racing device creation.
-  "\$ipbin" tuntap add dev '$tun' mode tun >/dev/null 2>&1 || true
-  "\$ipbin" link set '$tun' up >/dev/null 2>&1 || true
   assigned=0
   i=0
   while [ \$i -lt 600 ]; do
