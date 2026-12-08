@@ -3918,6 +3918,88 @@ fn build_update_report(
     }
 }
 
+fn update_state_dir() -> std::path::PathBuf {
+    myceliumd::home_dir().join("updates")
+}
+
+fn write_json_atomic(path: &std::path::Path, value: &serde_json::Value) -> Result<(), ClientError> {
+    use std::io::Write;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(ClientError::Io)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+        }
+    }
+    let temporary = path.with_extension("json.tmp");
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(&temporary)
+        .map_err(ClientError::Io)?;
+    let rendered =
+        serde_json::to_vec_pretty(value).map_err(|error| err_usage(&error.to_string()))?;
+    file.write_all(&rendered).map_err(ClientError::Io)?;
+    file.sync_all().map_err(ClientError::Io)?;
+    drop(file);
+    std::fs::rename(&temporary, path).map_err(ClientError::Io)?;
+    if let Some(parent) = path.parent() {
+        if let Ok(dir) = std::fs::File::open(parent) {
+            let _ = dir.sync_all();
+        }
+    }
+    Ok(())
+}
+
+/// Keep the currently running binary outside the release overlay/cache. This is
+/// the local recovery anchor: a failed candidate can be replaced without
+/// touching the network or the overlay.
+fn persist_last_known_good(destination: &std::path::Path) -> Result<(), ClientError> {
+    use std::os::unix::fs::PermissionsExt;
+    let directory = update_state_dir();
+    std::fs::create_dir_all(&directory).map_err(ClientError::Io)?;
+    let _ = std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700));
+    let target = directory.join("last-known-good");
+    let temporary = directory.join(".last-known-good.tmp");
+    std::fs::copy(destination, &temporary).map_err(ClientError::Io)?;
+    let mode = std::fs::metadata(destination)
+        .map_err(ClientError::Io)?
+        .permissions()
+        .mode();
+    std::fs::set_permissions(&temporary, std::fs::Permissions::from_mode(mode))
+        .map_err(ClientError::Io)?;
+    if let Ok(file) = std::fs::File::open(&temporary) {
+        let _ = file.sync_all();
+    }
+    std::fs::rename(&temporary, &target).map_err(ClientError::Io)?;
+    if let Some(parent) = target.parent() {
+        if let Ok(dir) = std::fs::File::open(parent) {
+            let _ = dir.sync_all();
+        }
+    }
+    Ok(())
+}
+
+fn activation_journal(
+    state: &str,
+    previous: Option<&str>,
+    candidate: Option<&str>,
+    error: Option<&str>,
+) -> Result<(), ClientError> {
+    let value = serde_json::json!({
+        "schema": "mycelium.update.activation.v1",
+        "state": state,
+        "previous_digest": previous,
+        "candidate_digest": candidate,
+        "error": error,
+        "updated_at": unix_now(),
+        "last_known_good": update_state_dir().join("last-known-good").display().to_string(),
+    });
+    write_json_atomic(&update_state_dir().join("activation-journal.json"), &value)
+}
+
 async fn activate_update(
     client: &mut Client,
     artifact: &std::path::Path,
@@ -3950,6 +4032,19 @@ async fn activate_update(
     if !check.status.success() {
         return Err(err_usage("candidate binary failed self-check"));
     }
+    let previous_digest = std::fs::read(destination)
+        .map(|bytes| mycelium_peer_protocol::sha256_hex(&bytes))
+        .map_err(ClientError::Io)?;
+    let candidate_digest = std::fs::read(&candidate)
+        .map(|bytes| mycelium_peer_protocol::sha256_hex(&bytes))
+        .map_err(ClientError::Io)?;
+    persist_last_known_good(destination)?;
+    activation_journal(
+        "activating",
+        Some(&previous_digest),
+        Some(&candidate_digest),
+        None,
+    )?;
     let supervisor = active_supervisor();
     if let Some(supervisor) = supervisor {
         if let Some(pid) = supervisor.systemd_pid()? {
@@ -3974,6 +4069,12 @@ async fn activate_update(
     }
     start_daemon(supervisor, destination)?;
     if wait_for_daemon(supervisor).await.is_ok() {
+        let _ = activation_journal(
+            "active",
+            Some(&previous_digest),
+            Some(&candidate_digest),
+            None,
+        );
         return Ok(());
     }
 
@@ -3983,11 +4084,23 @@ async fn activate_update(
     let _ = std::fs::rename(destination, &failed);
     std::fs::rename(&previous, destination).map_err(ClientError::Io)?;
     start_daemon(supervisor, destination)?;
-    wait_for_daemon(supervisor).await.map_err(|_| {
-        ClientError::Protocol(
+    if wait_for_daemon(supervisor).await.is_err() {
+        let _ = activation_journal(
+            "rollback_failed",
+            Some(&previous_digest),
+            Some(&candidate_digest),
+            Some("candidate failed health check; rollback daemon also failed to start"),
+        );
+        return Err(ClientError::Protocol(
             "candidate failed health check; rollback daemon also failed to start".into(),
-        )
-    })?;
+        ));
+    }
+    let _ = activation_journal(
+        "rolled_back",
+        Some(&previous_digest),
+        Some(&candidate_digest),
+        Some("candidate failed health check and was rolled back"),
+    );
     Err(ClientError::Protocol(
         "candidate failed health check and was rolled back".into(),
     ))

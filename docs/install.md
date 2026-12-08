@@ -23,12 +23,12 @@ same defaults, so a one-line join needs no other flags.
 
 ## Automatic updates
 
-A release install enables automatic updates on the channel the release was
-published on (read from `release-metadata.json`), so a member's host keeps
-moving to newer signed releases without anyone running the installer again. A
-source or `--bin-dir` build leaves them off: it has no release to update to,
-and the signed channel may be older than the build it replaced. `--enable-updates`
-and `--no-enable-updates` override either default.
+Automatic OTA is an explicit opt-in. A release install leaves the updater off
+unless you pass `--enable-updates` (or `MYCELIUM_ENABLE_UPDATES=yes`) and pin a
+release key with `--release-key`/`MYCELIUM_RELEASE_KEYS`. A source or
+`--bin-dir` build also leaves it off: it has no release to update to. Pinned
+keys, channel, and source are written before the updater service/timer is
+enabled; without a verified source the updater is not enabled.
 
 Updates verify before they download: a release carries signed manifests, and the
 installer records the base and the keys it is allowed to trust in

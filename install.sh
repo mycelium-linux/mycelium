@@ -73,7 +73,7 @@ RELEASE_ONLY=no
 # Automatic updates are on by default for a release install and off for a
 # source build; `ask` is resolved once the install path is known. See
 # apply_update_policy.
-ENABLE_UPDATES=ask
+ENABLE_UPDATES=${MYCELIUM_ENABLE_UPDATES:-ask}
 ENROLL=ask
 VPN=ask
 VFS=ask
@@ -2283,11 +2283,10 @@ preflight() {
 # --no-enable-updates override the default either way.
 resolve_updates_default() {
     [ "$ENABLE_UPDATES" = ask ] || return 0
-    if [ -n "$RELEASE_VERSION" ]; then
-        ENABLE_UPDATES=yes
-    else
-        ENABLE_UPDATES=no
-    fi
+    # Automatic OTA is an explicit policy choice, not a release-install
+    # side effect. A release install still runs without an updater unless the
+    # owner passes --enable-updates (or MYCELIUM_ENABLE_UPDATES=yes).
+    ENABLE_UPDATES=no
 }
 
 # Where this host gets releases from, and which keys may sign them. Only a
@@ -2297,7 +2296,8 @@ write_release_source() {
     [ -n "$RELEASE_VERSION" ] || return 0
     if [ -z "$RELEASE_KEYS" ]; then
         if [ "$ENABLE_UPDATES" = yes ]; then
-            warn "no release key pinned; automatic updates cannot verify a download (pass --release-key HEX)"
+            warn "no release key pinned; automatic updates disabled (pass --release-key HEX or set MYCELIUM_RELEASE_KEYS)"
+            ENABLE_UPDATES=no
         fi
         return 0
     fi
@@ -2345,6 +2345,10 @@ apply_update_policy() {
         return 0
     fi
     if [ "$ENABLE_UPDATES" = yes ]; then
+        if [ ! -f "$MYCELIUM_HOME/release-source.json" ]; then
+            warn "automatic updates need a verified release source; policy not enabled"
+            return 0
+        fi
         set -- update policy enable
         if [ -n "$RELEASE_CHANNEL" ]; then set -- "$@" --channel "$RELEASE_CHANNEL"; fi
         set -- "$@" --write
