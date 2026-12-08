@@ -245,6 +245,7 @@ rollback_binary() {
 }
 
 run_setup() {
+    if [ "$DRY_RUN" = 1 ]; then return 0; fi
     MYC=$PREFIX/bin/mycelium
     [ -x "$MYC" ] || die "mycelium was not installed at $MYC"
     if [ "$ENROLL" = no ]; then

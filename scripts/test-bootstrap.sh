@@ -51,6 +51,19 @@ expect_fail "unsupported architecture is refused" detect_arch
 MYCELIUM_TEST_ARCH=x86_64 MYCELIUM_TEST_LIBC=uclibc
 expect_fail "unsupported libc is refused" detect_libc
 
+# --- dry-run changes nothing -------------------------------------------------
+: >"$WORK/dryrun.log"
+DRY_RUN=1
+ENROLL=yes
+PREFIX=$WORK/dryrun-prefix
+BINDIR=$PREFIX/bin
+# install_release prints and returns; run_setup must not execute.
+install_release >/dev/null
+run_setup >/dev/null
+[ ! -e "$PREFIX/bin" ] || fail "dry run created the install directory"
+ok "dry run performs no installation or enrollment"
+DRY_RUN=0
+
 # --- signed release fixture --------------------------------------------------
 TARGET=x86_64-unknown-linux-musl
 release=$WORK/release/canary/$TARGET
