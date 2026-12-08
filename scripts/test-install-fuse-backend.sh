@@ -28,11 +28,12 @@ uname() {
     esac
 }
 FUSE_T_LIB=$WORK/libfuse-t.dylib
-FUSE_T_MOUNT=$WORK/mount_fuse-t
+FUSE_T_FRAMEWORK=$WORK/fuse_t.framework/fuse_t
+FUSE_T_DAEMON=$WORK/go-nfsv4
 MACFUSE_FS=$WORK/macfuse.fs
 
 reset_probe() {
-    rm -rf "$WORK/libfuse-t.dylib" "$WORK/mount_fuse-t" "$WORK/macfuse.fs"
+    rm -rf "$WORK/libfuse-t.dylib" "$WORK"/libfuse-t-*.dylib "$WORK/fuse_t.framework" "$WORK/go-nfsv4" "$WORK/macfuse.fs"
     FUSE_BACKEND=auto
 }
 
@@ -53,6 +54,19 @@ mkdir -p "$MACFUSE_FS"
 resolve_fuse_backend
 [ "$FUSE_BACKEND" = fuse-t ] || fail "auto preferred $FUSE_BACKEND over FUSE-T"
 ok "auto prefers FUSE-T over macFUSE"
+
+reset_probe
+touch "$WORK/libfuse-t-1.2.9.dylib"
+resolve_fuse_backend
+[ "$FUSE_BACKEND" = fuse-t ] || fail "a versioned FUSE-T dylib was not detected"
+ok "a versioned FUSE-T dylib is detected"
+
+reset_probe
+mkdir -p "$(dirname "$FUSE_T_FRAMEWORK")"
+touch "$FUSE_T_FRAMEWORK"
+resolve_fuse_backend
+[ "$FUSE_BACKEND" = fuse-t ] || fail "the FUSE-T framework was not detected"
+ok "the FUSE-T framework is detected"
 
 reset_probe
 touch "$FUSE_T_LIB"

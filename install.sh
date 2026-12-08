@@ -90,7 +90,8 @@ VFS_ROLE=full
 # already-approved macFUSE. Explicit values never silently fall back.
 FUSE_BACKEND=${MYCELIUM_FUSE_BACKEND:-auto}
 FUSE_T_LIB=${MYCELIUM_FUSE_T_LIB:-/usr/local/lib/libfuse-t.dylib}
-FUSE_T_MOUNT=${MYCELIUM_FUSE_T_MOUNT:-/usr/local/bin/mount_fuse-t}
+FUSE_T_FRAMEWORK=${MYCELIUM_FUSE_T_FRAMEWORK:-/Library/Frameworks/fuse_t.framework/fuse_t}
+FUSE_T_DAEMON=${MYCELIUM_FUSE_T_DAEMON:-/usr/local/bin/go-nfsv4}
 MACFUSE_FS=${MYCELIUM_MACFUSE_FS:-/Library/Filesystems/macfuse.fs}
 DECLARED=
 CLAIM=
@@ -1219,7 +1220,15 @@ install_geode() {
 fuse_backend_available() {
     case "$1" in
         fuse-t)
-            [ -e "$FUSE_T_LIB" ] || [ -x "$FUSE_T_MOUNT" ]
+            # FUSE-T is an NFS-based user-space runtime, not a filesystem
+            # bundle. The installer writes a stable libfuse-t.dylib symlink and
+            # also leaves versioned dylibs; accept either, plus the framework
+            # or the go-nfsv4 daemon as independent evidence. Never probe for
+            # mount_fuse-t or fuse-t.fs: FUSE-T deliberately has neither.
+            [ -e "$FUSE_T_LIB" ] \
+                || ls "${FUSE_T_LIB%.dylib}"*.dylib >/dev/null 2>&1 \
+                || [ -e "$FUSE_T_FRAMEWORK" ] \
+                || [ -x "$FUSE_T_DAEMON" ]
             ;;
         macfuse)
             [ -d "$MACFUSE_FS" ]
