@@ -16,12 +16,9 @@ import tornado.web
 from jupyter_server.base.handlers import JupyterHandler
 from jupyter_server.utils import url_path_join
 
-LOAMD = os.environ.get("IMAGE_PICKER_LOAMD", "/tmp/loamd-live")
-SOCKET = os.environ.get("IMAGE_PICKER_SOCKET", "/tmp/image-picker-tests/loamd.sock")
-POLICY = Path(os.environ.get(
-    "IMAGE_PICKER_POLICY",
-    "/home/ajmwagar/swiss-watch/jupyter-preview/image-picker-policy.json",
-))
+LOAMD = os.environ.get("IMAGE_PICKER_LOAMD")
+SOCKET = os.environ.get("IMAGE_PICKER_SOCKET")
+POLICY = Path(os.environ.get("IMAGE_PICKER_POLICY", "")) if os.environ.get("IMAGE_PICKER_POLICY") else None
 DESKTOP_LABEL = os.environ.get("IMAGE_PICKER_NODE", "agora-one")
 
 
@@ -39,15 +36,18 @@ def _run(args, timeout=8):
 
 
 def _policy():
+    if POLICY is None or not POLICY.is_absolute() or not POLICY.is_file():
+        raise RuntimeError("image picker policy is not configured")
     return json.loads(POLICY.read_text())
 
 
 def _desktop_for(user):
-    # Jupyter's shared token identity is intentionally anonymous. The public
-    # edge already restricts this deployment to the authorized principal; this
-    # single-user server maps that authenticated session to one desktop. A
-    # future multi-user identity provider can replace this with a real mapping.
-    policy = _policy()
+    # This deployment has one shared Jupyter token and no FPL/SSO principal.
+    # It is explicitly a single-user preview, not per-principal desktop scope.
+    try:
+        policy = _policy()
+    except Exception:
+        return None
     name = getattr(user, "username", "") or ""
     entry = policy.get("users", {}).get(name)
     if isinstance(entry, dict):
@@ -172,7 +172,7 @@ class SummaryHandler(JupyterHandler):
             self.set_status(403)
             self.finish({"error": error})
             return
-        self.finish({"desktop": desktop, "node": _node_summary(), "images": images})
+        self.finish({"desktop": desktop, "scope": "single_user_preview", "node": _node_summary(), "images": images})
 
 
 class AttachHandler(JupyterHandler):
@@ -243,18 +243,19 @@ button{border:1px solid #333;background:#222;color:#fff;border-radius:6px;paddin
 button:disabled{opacity:.4;cursor:default} .muted{color:#777} .err{color:#a00;white-space:pre-wrap}
 code{font-size:12px;background:#f1f1f1;padding:1px 4px;border-radius:3px}
 </style></head><body><main>
-<h1>Soil image picker</h1>
-<div class="sub">Only images authorized for this desktop are listed. Metadata comes from the existing Loam image API; this page does not start production images or mutate image state.</div>
+<h1>Soil image picker — single-user preview</h1>
+<div class="sub">This is an explicitly single-user preview, not per-principal desktop scoping. Only policy-authorized images are listed. Metadata comes from the existing Loam image API. Attach may start an authorized non-production image if it is not already running; it does not patch or mutate image state.</div>
 <div class="card" id="summary">Loading…</div>
 <div class="card"><table><thead><tr><th>Desktop / node</th><th>Image / environment</th><th>Runtime</th><th>Capabilities</th><th></th></tr></thead><tbody id="rows"></tbody></table></div>
 <div class="sub" id="note"></div>
 </main>
 <script>
 const base = window.location.pathname.replace(/\\/+$/, '');
+function esc(v){return String(v??'').replace(/[&<>\"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',"'":'&#39;'}[c]));}
 function xsrf(){ const m=document.cookie.match(/(?:^|; )_xsrf=([^;]*)/); return m?decodeURIComponent(m[1]):''; }
 async function api(path,opts){ const r=await fetch(base+'/api/'+path,{credentials:'same-origin',...opts,headers:{'Content-Type':'application/json','X-XSRFToken':xsrf(),...(opts&&opts.headers||{})}}); const j=await r.json().catch(()=>({error:'invalid response'})); if(!r.ok) throw new Error(j.error||('HTTP '+r.status)); return j; }
 let current=null;
-async function load(){ const el=document.getElementById('summary'); const rows=document.getElementById('rows'); try{ const s=await api('summary'); current=s; el.innerHTML='Desktop <code>'+s.desktop+'</code> · node <code>'+s.node.id+'</code> · '+s.images.length+' authorized image(s)'; rows.innerHTML=''; for(const im of s.images){ const tr=document.createElement('tr'); const rt=im.runtime||{}; tr.innerHTML='<td><code>'+s.desktop+'</code><br><span class="muted">'+s.node.id+'</span></td><td><b>'+im.label+'</b><br><code>'+im.id+'</code> <span class="tag">'+im.environment+'</span></td><td>'+(im.running?'<span class="tag">running</span> ':'<span class="muted">not started</span> ')+'<br><span class="muted">'+(rt.mode||'')+' pid '+(rt.pid==null?'—':rt.pid)+' gen '+(rt.generation==null?'—':rt.generation)+'</span></td><td>'+(im.capabilities.length?im.capabilities.map(c=>'<code>'+c+'</code>').join('<br>'):'<span class="muted">none</span>')+'</td><td></td>'; const btn=document.createElement('button'); btn.textContent=im.attachable?'Attach':'Read only'; btn.disabled=!im.attachable || im.environment==='prod'; btn.onclick=async()=>{btn.disabled=true;try{const r=await api('attach',{method:'POST',body:JSON.stringify({desktop:s.desktop,image:im.id})}); document.getElementById('note').textContent='Attached '+im.id+(r.attached?' · generation '+(r.status&&r.status.runtime?r.status.runtime.generation:'—'):''); await load();}catch(e){document.getElementById('note').textContent='Attach denied: '+e.message;btn.disabled=false;}}; tr.lastElementChild.appendChild(btn); rows.appendChild(tr);} }catch(e){el.innerHTML='<span class="err">'+e.message+'</span>';}
+async function load(){ const el=document.getElementById('summary'); const rows=document.getElementById('rows'); try{ const s=await api('summary'); current=s; el.innerHTML='Desktop <code>'+esc(s.desktop)+'</code> · node <code>'+esc(s.node.id)+'</code> · '+s.images.length+' authorized image(s) · <span class="tag">single-user preview</span>'; rows.innerHTML=''; for(const im of s.images){ const tr=document.createElement('tr'); const rt=im.runtime||{}; tr.innerHTML='<td><code>'+esc(s.desktop)+'</code><br><span class="muted">'+esc(s.node.id)+'</span></td><td><b>'+esc(im.label)+'</b><br><code>'+esc(im.id)+'</code> <span class="tag">'+esc(im.environment)+'</span></td><td>'+(im.running?'<span class="tag">running</span> ':'<span class="muted">not started</span> ')+'<br><span class="muted">'+esc(rt.mode||'')+' pid '+esc(rt.pid==null?'—':rt.pid)+' gen '+esc(rt.generation==null?'—':rt.generation)+'</span></td><td>'+(im.capabilities.length?im.capabilities.map(c=>'<code>'+esc(c)+'</code>').join('<br>'):'<span class="muted">none</span>')+'</td><td></td>'; const btn=document.createElement('button'); btn.textContent=im.attachable?'Attach':'Read only'; btn.disabled=!im.attachable || im.environment==='prod'; btn.onclick=async()=>{btn.disabled=true;try{const r=await api('attach',{method:'POST',body:JSON.stringify({desktop:s.desktop,image:im.id})}); document.getElementById('note').textContent='Attached '+im.id+(r.attached?' · generation '+(r.status&&r.status.runtime?r.status.runtime.generation:'—'):''); await load();}catch(e){document.getElementById('note').textContent='Attach denied: '+e.message;btn.disabled=false;}}; tr.lastElementChild.appendChild(btn); rows.appendChild(tr);} }catch(e){el.innerHTML='<span class="err">'+e.message+'</span>';}
 }
 load();
 </script></body></html>"""

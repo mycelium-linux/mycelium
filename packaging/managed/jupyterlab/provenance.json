@@ -72,6 +72,9 @@
     "mutations": [
       "explicit attach of non-prod image only"
     ],
-    "prod_attach": false
+    "prod_attach": false,
+    "scope": "single-user preview; not per-principal desktop scoping",
+    "loam_paths": "required host-owned IMAGE_PICKER_LOAMD and IMAGE_PICKER_SOCKET; no test defaults",
+    "explicit_attach": "may start an authorized non-production image; no patch/activate/replace"
   }
 }

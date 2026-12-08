@@ -23,12 +23,15 @@ signed by the existing release/catalog trust path.
 ## Optional image picker
 
 `image_picker.py` is an optional Jupyter server extension. It lists only images
-allowed for the authenticated desktop from an owner-supplied policy, and reads
-pid/generation/scopes/capabilities from the existing Loam image API. It is
-disabled unless `JUPYTERLAB_IMAGE_PICKER=1` and a policy file is installed. The
-policy references existing image IDs; it does not create a second image
-registry. Production attach is refused; no automatic attach or image mutation
-occurs.
+allowed by an owner-supplied policy. This is explicitly a **single-user preview**
+when Jupyter uses a shared token; it is not per-principal desktop scoping. It
+reads pid/generation/scopes/capabilities from the existing Loam image API and is
+disabled unless `JUPYTERLAB_IMAGE_PICKER=1`, `IMAGE_PICKER_LOAMD`,
+`IMAGE_PICKER_SOCKET`, and a policy file are installed. No `/tmp` test defaults
+are shipped. The policy references existing image IDs; it does not create a
+second image registry. **Attach may start an authorized non-production image if
+it is not already running**; it never patches, activates, replaces, or attaches
+production images automatically.
 
 ## Soil syntax highlighting
 

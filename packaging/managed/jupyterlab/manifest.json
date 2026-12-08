@@ -3,7 +3,7 @@
   "title": "JupyterLab (optional)",
   "version": "0.2.0",
   "channel": "beta",
-  "summary": "Optional JupyterLab service with Soil syntax highlighting and an optional desktop-scoped image picker backed by existing Loam images.",
+  "summary": "Optional JupyterLab service with Soil syntax highlighting and an optional single-user image-picker preview backed by existing Loam images.",
   "platforms": [
     "x86_64-unknown-linux-gnu",
     "aarch64-apple-darwin"
