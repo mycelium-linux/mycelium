@@ -192,7 +192,7 @@ if [ "$SMOKE" = 1 ]; then
 else
   if [ -n "$FPL_BOB" ] && [ -x "$FPL_BOB" ]; then
     bob_out=$(timeout 15 "$FPL_BOB" builders --pool bob 2>&1 || true)
-    if printf '%s' "$bob_out" | grep -qi 'no builders\|connection timed out\|Error'; then
+    if printf '%s' "$bob_out" | grep -qiE 'no builders|connection timed out|Error|(^|[[:space:]])down([[:space:]]|$)'; then
       stage bob.registry blocked "$(printf '%s' "$bob_out" | tr '\n' ' ' | cut -c1-300)"
     else
       stage bob.registry pass "$(printf '%s' "$bob_out" | tr '\n' ' ' | cut -c1-200)"
