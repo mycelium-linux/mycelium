@@ -222,6 +222,12 @@ The candidate archive digest is computed and pinned by the gate and recorded in
 with the release. A missing image, previous archive, VFS receipt, or a failed
 stage refuses publish (no `--skip` switch for promotion).
 
+The candidate must also be named by a signed `release-manifests.json`. The gate
+verifies the manifest signature with the same pinned signer as `install.sh`
+before it unpacks anything, then requires the archive's `mycelium` binary to
+match the signed `artifact_digest`. An unsigned candidate is a failed stage, not
+a transport-only pass.
+
 Machine-readable stages are `pass|fail|blocked|not-run`; required stages include
 image/candidate/previous verification, the resource lease, clean candidate boot,
 install, self-check, services, reboot, the previous->candidate upgrade matrix,

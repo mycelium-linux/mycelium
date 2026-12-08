@@ -635,11 +635,23 @@ qemu_acceptance() {
     candidate=$(find "$OUT/v$VERSION" -maxdepth 1 -type f -name "mycelium-v$VERSION-x86_64-unknown-linux-*.tar.gz" | sort | head -1)
     [ -n "$candidate" ] || die "no x86_64 Linux release archive staged for QEMU acceptance"
     local candidate_sha; candidate_sha=$(sha256_file "$candidate")
+    local manifest="$OUT/v$VERSION/release-manifests.json"
+    local manifest_sig="$manifest.sig"
+    local allowed="$OUT/v$VERSION/allowed_signers"
+    [ -f "$manifest" ] || die "no signed release manifest staged for QEMU acceptance"
+    [ -f "$manifest_sig" ] || die "no manifest signature staged for QEMU acceptance"
+    [ -f "$allowed" ] || die "no allowed_signers staged for QEMU acceptance"
     local vfs_args=(--require-vfs)
     [ "$QEMU_REQUIRE_VFS" = 0 ] && vfs_args=(--no-require-vfs)
     local out="$stage"; [ -n "$QEMU_ACCEPTANCE_OUT" ] && out="$QEMU_ACCEPTANCE_OUT"
     say "Running full-slice QEMU acceptance before promotion"
-    if ! "$ROOT/scripts/release-qemu-acceptance.sh"         --candidate "$candidate" --candidate-sha256 "$candidate_sha"         --previous "$QEMU_PREVIOUS" --previous-sha256 "$QEMU_PREVIOUS_SHA"         --image "$QEMU_IMAGE" --image-sha256 "$QEMU_IMAGE_SHA"         --promotion "${vfs_args[@]}" --out "$out" \
+    if ! "$ROOT/scripts/release-qemu-acceptance.sh" \
+        --candidate "$candidate" --candidate-sha256 "$candidate_sha" \
+        --candidate-manifest "$manifest" --candidate-manifest-sig "$manifest_sig" \
+        --allowed-signers "$allowed" \
+        --previous "$QEMU_PREVIOUS" --previous-sha256 "$QEMU_PREVIOUS_SHA" \
+        --image "$QEMU_IMAGE" --image-sha256 "$QEMU_IMAGE_SHA" \
+        --promotion "${vfs_args[@]}" --out "$out" \
         --receipt-prefix "mycelium/releases/v$VERSION/qemu-acceptance"; then
         die "QEMU acceptance failed for $VERSION; refusing to publish or promote"
     fi

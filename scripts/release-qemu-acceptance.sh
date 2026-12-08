@@ -17,6 +17,12 @@ IMAGE=${MYCELIUM_QEMU_IMAGE:-}
 IMAGE_SHA=${MYCELIUM_QEMU_IMAGE_SHA256:-}
 CANDIDATE=${MYCELIUM_QEMU_CANDIDATE:-}
 CANDIDATE_SHA=${MYCELIUM_QEMU_CANDIDATE_SHA256:-}
+CANDIDATE_MANIFEST=${MYCELIUM_QEMU_CANDIDATE_MANIFEST:-}
+CANDIDATE_MANIFEST_SIG=${MYCELIUM_QEMU_CANDIDATE_MANIFEST_SIG:-}
+ALLOWED_SIGNERS=${MYCELIUM_QEMU_ALLOWED_SIGNERS:-}
+# Same trust anchor as install.sh: the key is pinned in reviewed source, not
+# fetched from the release it authenticates.
+RELEASE_SSH_SIGNER=${MYCELIUM_RELEASE_SSH_SIGNER:-"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAID9wzQ7aEGWgxHnwuL90yrHHgMJDPScqR57hjmBFSQtw release@fpl.dev"}
 PREVIOUS=${MYCELIUM_QEMU_PREVIOUS:-}
 PREVIOUS_SHA=${MYCELIUM_QEMU_PREVIOUS_SHA256:-}
 OUT=${MYCELIUM_QEMU_ACCEPTANCE_OUT:-"$ROOT/dist/qemu-acceptance"}
@@ -46,11 +52,20 @@ STARTED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 usage() {
   cat <<'USAGE'
 usage: scripts/release-qemu-acceptance.sh --candidate ARCHIVE --candidate-sha256 SHA \
+  --candidate-manifest FILE --candidate-manifest-sig FILE \
   --image IMAGE.qcow2 --image-sha256 SHA [--previous ARCHIVE --previous-sha256 SHA] \
   [--out DIR] [--promotion] [--smoke] [--require-vfs|--no-require-vfs]
 
+The candidate must be named by a signed release-manifests.json. If
+--candidate-manifest is omitted, the gate looks beside the archive for
+release-manifests.json and its .sig. The signer is verified before the archive
+is unpacked, and the archive's mycelium binary must match the digest named by
+the signed manifest.
+
 Environment defaults: MYCELIUM_QEMU_IMAGE, MYCELIUM_QEMU_IMAGE_SHA256,
-MYCELIUM_QEMU_CANDIDATE, MYCELIUM_QEMU_CANDIDATE_SHA256, MYCELIUM_QEMU_PREVIOUS,
+MYCELIUM_QEMU_CANDIDATE, MYCELIUM_QEMU_CANDIDATE_SHA256,
+MYCELIUM_QEMU_CANDIDATE_MANIFEST, MYCELIUM_QEMU_CANDIDATE_MANIFEST_SIG,
+MYCELIUM_QEMU_ALLOWED_SIGNERS, MYCELIUM_QEMU_PREVIOUS,
 MYCELIUM_QEMU_PREVIOUS_SHA256, FUNGOS_VFS, MYCELIUM_QEMU_VFS_ROOT.
 
 The full gate needs passwordless sudo (qemu-nbd + mount), /dev/kvm, OVMF, and
@@ -65,6 +80,10 @@ while [ $# -gt 0 ]; do
     --image-sha256) IMAGE_SHA=$2; shift 2 ;;
     --candidate) CANDIDATE=$2; shift 2 ;;
     --candidate-sha256) CANDIDATE_SHA=$2; shift 2 ;;
+    --candidate-manifest) CANDIDATE_MANIFEST=$2; shift 2 ;;
+    --candidate-manifest-sig) CANDIDATE_MANIFEST_SIG=$2; shift 2 ;;
+    --allowed-signers) ALLOWED_SIGNERS=$2; shift 2 ;;
+    --release-signer) RELEASE_SSH_SIGNER=$2; shift 2 ;;
     --previous) PREVIOUS=$2; shift 2 ;;
     --previous-sha256) PREVIOUS_SHA=$2; shift 2 ;;
     --out) OUT=$2; shift 2 ;;
@@ -99,7 +118,7 @@ if os.path.exists(tsv):
         if len(parts) >= 2:
             stages.append({"stage": parts[0], "status": parts[1], "detail": parts[2] if len(parts) > 2 else ""})
 required = [
-    "image.verify", "candidate.verify", "previous.verify", "resource.lease",
+    "image.verify", "candidate.verify", "candidate.signature", "previous.verify", "resource.lease",
     "clean.overlay", "clean.boot", "clean.candidate.install", "clean.candidate.self_check",
     "clean.services", "clean.reboot",
     "upgrade.overlay", "upgrade.boot", "upgrade.previous.install", "upgrade.previous.self_check",
@@ -203,6 +222,18 @@ archive_meta() {
   [ -f "$archive" ] || return 1
   tar -xOf "$archive" ./BUILD-INFO 2>/dev/null || tar -xOf "$archive" BUILD-INFO 2>/dev/null
 }
+candidate_binary_sha() {
+  local archive=$1 tmp
+  tmp=$(mktemp "${TMPDIR:-/tmp}/mycelium-candidate.XXXXXX") || return 1
+  if ! tar -xOf "$archive" ./mycelium >"$tmp" 2>/dev/null; then
+    if ! tar -xOf "$archive" mycelium >"$tmp" 2>/dev/null; then
+      rm -f "$tmp"
+      return 1
+    fi
+  fi
+  sha256sum "$tmp" | awk '{print $1}'
+  rm -f "$tmp"
+}
 candidate_ok=0
 if [ -n "$CANDIDATE" ] && [ -f "$CANDIDATE" ]; then
   got=$(sha "$CANDIDATE")
@@ -228,6 +259,65 @@ else
   stage candidate.verify fail "missing candidate archive: ${CANDIDATE:-unset}"
 fi
 
+# The archive checksum only proves transport. The signed manifest is the trust
+# anchor: verify its signature before the guest installs anything, then require
+# the archive's mycelium binary to be the digest the signer vouched for.
+candidate_signature_ok=0
+if [ "$candidate_ok" = 1 ]; then
+  if [ -z "$CANDIDATE_MANIFEST" ]; then
+    candidate_dir=$(dirname "$CANDIDATE")
+    if [ -f "$candidate_dir/release-manifests.json" ]; then
+      CANDIDATE_MANIFEST="$candidate_dir/release-manifests.json"
+      [ -n "$CANDIDATE_MANIFEST_SIG" ] || CANDIDATE_MANIFEST_SIG="$CANDIDATE_MANIFEST.sig"
+      [ -n "$ALLOWED_SIGNERS" ] || ALLOWED_SIGNERS="$candidate_dir/allowed_signers"
+    fi
+  fi
+  if [ -z "$CANDIDATE_MANIFEST" ] || [ ! -f "$CANDIDATE_MANIFEST" ]; then
+    stage candidate.signature fail "signed release-manifests.json is required for the candidate"
+  elif [ -z "$CANDIDATE_MANIFEST_SIG" ] || [ ! -f "$CANDIDATE_MANIFEST_SIG" ]; then
+    stage candidate.signature fail "manifest signature is missing: ${CANDIDATE_MANIFEST}.sig"
+  elif [ -z "$ALLOWED_SIGNERS" ] || [ ! -f "$ALLOWED_SIGNERS" ]; then
+    ALLOWED_SIGNERS="$OUT/allowed_signers.pinned"
+    printf 'release@fpl.dev %s\n' "$RELEASE_SSH_SIGNER" >"$ALLOWED_SIGNERS"
+    if ssh-keygen -Y verify -f "$ALLOWED_SIGNERS" -I release@fpl.dev \
+        -n mycelium-release -s "$CANDIDATE_MANIFEST_SIG" <"$CANDIDATE_MANIFEST" >/dev/null 2>&1; then
+      candidate_signature_ok=1
+    else
+      stage candidate.signature fail "release manifest signature is not valid for the pinned signer"
+    fi
+  elif ! ssh-keygen -Y verify -f "$ALLOWED_SIGNERS" -I release@fpl.dev \
+      -n mycelium-release -s "$CANDIDATE_MANIFEST_SIG" <"$CANDIDATE_MANIFEST" >/dev/null 2>&1; then
+    stage candidate.signature fail "release manifest signature is not valid for the allowed signers"
+  else
+    candidate_signature_ok=1
+  fi
+  if [ "$candidate_signature_ok" = 1 ]; then
+    if ! bin_sha=$(candidate_binary_sha "$CANDIDATE"); then
+      candidate_signature_ok=0
+      stage candidate.signature fail "archive has no readable ./mycelium binary"
+    elif manifest_signer=$(python3 - "$CANDIDATE_MANIFEST" "$bin_sha" <<'PY'
+import json, sys
+doc = json.load(open(sys.argv[1]))
+items = doc if isinstance(doc, list) else doc.get("manifests", [doc])
+for item in items:
+    if isinstance(item, dict) and item.get("artifact_digest") == sys.argv[2]:
+        print(item.get("signer", ""))
+        raise SystemExit(0)
+raise SystemExit(1)
+PY
+    ); then
+      stage candidate.signature pass "signed manifest verified; mycelium sha256=$bin_sha signer=${manifest_signer:-unknown}"
+    else
+      candidate_signature_ok=0
+      stage candidate.signature fail "archive mycelium sha256=$bin_sha is not named by the signed manifest"
+    fi
+  fi
+elif [ "$SMOKE" = 1 ] && [ -z "$CANDIDATE" ]; then
+  stage candidate.signature not-run "no candidate provided to smoke"
+else
+  stage candidate.signature not-run "candidate archive did not verify"
+fi
+
 previous_ok=0
 if [ -n "$PREVIOUS" ]; then
   if [ -f "$PREVIOUS" ]; then
@@ -246,13 +336,16 @@ else
 fi
 
 if [ "$SMOKE" = 1 ]; then
-  [ "$static_ok" = 1 ] && [ "$image_ok" = 1 -o -z "$IMAGE" ] && [ "$candidate_ok" = 1 -o -z "$CANDIDATE" ] || { finalize; exit 1; }
+  [ "$static_ok" = 1 ] && [ "$image_ok" = 1 -o -z "$IMAGE" ] && \
+    [ "$candidate_ok" = 1 -o -z "$CANDIDATE" ] && \
+    [ "$candidate_signature_ok" = 1 -o -z "$CANDIDATE" ] || { finalize; exit 1; }
   stage boot not-run "smoke"
   stage upgrade not-run "smoke"
   finalize; exit 0
 fi
 
-[ "$static_ok" = 1 ] && [ "$image_ok" = 1 ] && [ "$candidate_ok" = 1 ] || { finalize; exit 1; }
+[ "$static_ok" = 1 ] && [ "$image_ok" = 1 ] && [ "$candidate_ok" = 1 ] && \
+  [ "$candidate_signature_ok" = 1 ] || { finalize; exit 1; }
 if [ "$previous_ok" != 1 ]; then
   stage upgrade.not-run fail "previous release archive is required for promotion"
 fi

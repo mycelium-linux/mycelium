@@ -56,3 +56,5 @@ jobs:
           bash -n scripts/release-qemu-acceptance.sh
           bash -n scripts/release.sh
           scripts/release-qemu-acceptance.sh --smoke --no-require-vfs
+      - name: Test signed-candidate gate
+        run: scripts/test-release-gate-signed-candidate.sh
