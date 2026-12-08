@@ -112,6 +112,12 @@ detect_service_manager() {
         SERVICE_MANAGER=launchd
     elif command -v systemctl >/dev/null 2>&1; then
         SERVICE_MANAGER=systemd
+    elif command -v rc-service >/dev/null 2>&1 || command -v rc-update >/dev/null 2>&1; then
+        SERVICE_MANAGER=openrc
+    elif command -v s6-rc >/dev/null 2>&1; then
+        SERVICE_MANAGER=s6
+    elif command -v sv >/dev/null 2>&1; then
+        SERVICE_MANAGER=runit
     else
         SERVICE_MANAGER=none
     fi

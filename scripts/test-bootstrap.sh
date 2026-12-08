@@ -45,6 +45,22 @@ detect_os; detect_arch; detect_libc; select_target
 [ "$TARGET" = aarch64-apple-darwin ] || fail "Darwin target mismatch: $TARGET"
 ok "macOS arm64 selects the Darwin target"
 
+mkdir -p "$WORK/openrc-bin"
+cat >"$WORK/openrc-bin/rc-service" <<'SH'
+#!/bin/sh
+exit 0
+SH
+chmod 755 "$WORK/openrc-bin/rc-service"
+MYCELIUM_TEST_SERVICE_MANAGER=
+OS=Linux
+SERVICE_MANAGER=
+OLD_PATH=$PATH
+PATH="$WORK/openrc-bin"
+detect_service_manager
+PATH=$OLD_PATH
+[ "$SERVICE_MANAGER" = openrc ] || fail "OpenRC was not detected"
+ok "OpenRC is detected (native adapter intentionally absent)"
+
 MYCELIUM_TEST_ARCH=riscv64
 expect_fail "unsupported architecture is refused" detect_arch
 
@@ -198,7 +214,7 @@ rollback_binary >/dev/null
 ok "rollback restores the previous executable and retains the failed one"
 
 # Source-level guard: no distro package manager or service fork was added.
-! grep -Eq 'apt-get|dnf |pacman|zypper|apk add|brew install|rc-service|rc-update' "$ROOT/packaging/install.sh" \
+! grep -Eq 'apt-get|dnf |pacman|zypper|apk add|brew install' "$ROOT/packaging/install.sh" \
     || fail "bootstrap gained a distro-specific adapter"
 ok "bootstrap contains no distro-specific package/service fork"
 

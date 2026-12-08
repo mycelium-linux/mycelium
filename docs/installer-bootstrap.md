@@ -11,7 +11,7 @@ platform adapter.
 ## What the bootstrap owns
 
 - OS/arch/libc/service-manager detection (`Darwin|Linux`; musl/gnu/libSystem;
-  launchd/systemd/none).
+  launchd/systemd/openrc/s6/runit/none).
 - Exact target selection; BSD is rejected, not guessed.
 - Signed release verification:
   - `release-manifests.json.sig` verified with the pinned `release@fpl.dev`
@@ -43,7 +43,7 @@ old unsigned `.../<target>/mycelium`-only layout is not accepted.
 ## Not owned here
 
 - Distro package manager installation (APT/DNF/pacman/zypper/apk/Homebrew/BSD).
-- Native service definitions; `mycelium setup` owns them.
+- Native service definitions/adapters; `mycelium setup` owns them. OpenRC is detected but has no native adapter yet.
 - FUSE backend selection; the full installer owns that compatibility path.
 - Component builds (VFS/Soil/Bob/tray) and source builds.
 - Full uninstall; `uninstall.sh` remains the canonical uninstaller.
