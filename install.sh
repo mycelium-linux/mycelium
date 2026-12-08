@@ -1070,8 +1070,7 @@ chmod 644 '$STATUS_PATH' 2>/dev/null || true
 '$ROOT_LIBEXEC/iroh-tun' \\
   --tun '$tun' --mtu 1280 --refresh-secs 15 \\
   --secret "\$(cat '$key')" \\
-  --status-file '$STATUS_PATH' \\
-  --mycelium '$ROOT_LIBEXEC/mycelium' &
+  --status-file '$STATUS_PATH' &
 child=\$!
 # The tunnel owns the device; the address is this node's identity, so give it
 # to the interface as soon as it exists, then stay in the foreground so the
