@@ -272,8 +272,8 @@ run_setup() {
         # still run, but its service failures are reported without turning a
         # successful binary install into a failed install. Enrolled installs
         # remain fail-closed below.
-        if ! "$MYC" doctor; then
-            say "install: doctor reported missing enrollment/services (expected with --no-enroll)"
+        if ! "$MYC" doctor --binary-only; then
+            die "binary-only readiness check failed"
         fi
         return 0
     elif [ -n "$CLAIM" ]; then

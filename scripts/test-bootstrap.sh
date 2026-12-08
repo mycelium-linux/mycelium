@@ -154,8 +154,8 @@ export MYCELIUM_TEST_LOG=$WORK/mycelium.log
 : >"$MYCELIUM_TEST_LOG"
 ENROLL=no
 run_setup >/dev/null
-grep -q 'doctor' "$MYCELIUM_TEST_LOG" || fail "doctor was not run"
-ok "--no-enroll skips setup but still runs doctor"
+grep -q 'doctor --binary-only' "$MYCELIUM_TEST_LOG" || fail "binary-only doctor was not run"
+ok "--no-enroll runs the binary-only readiness profile"
 
 : >"$MYCELIUM_TEST_LOG"
 ENROLL=yes
