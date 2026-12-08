@@ -35,6 +35,8 @@ wrapper=$(awk '/iroh-tun-root.*<<EOF/{f=1} f{print} f&&/^EOF$/{exit}' "$ROOT/ins
 printf '%s' "$wrapper" | grep -Fq -- '--mycelium' || fail "root wrapper lacks route source"
 printf '%s' "$wrapper" | grep -Fq 'myceliumd.sock' || fail "root wrapper lacks daemon wait"
 printf '%s' "$wrapper" | grep -Fq 'services --json' || fail "root wrapper lacks catalog readiness wait"
+printf '%s' "$wrapper" | grep -Fq 'tuntap add' || fail "root wrapper lacks Linux tun creation"
+printf '%s' "$wrapper" | grep -Fq 'i -lt 600' || fail "root wrapper assignment deadline is too short"
 ok "root wrapper waits for the daemon and passes the route source at boot"
 
 printf 'all iroh-tun persistence tests passed\n'
