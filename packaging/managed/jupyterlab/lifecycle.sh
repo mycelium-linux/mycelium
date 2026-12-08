@@ -37,7 +37,7 @@ start_service() {
   JUPYTERLAB_LOGICAL_NAME="$NAME" \
   JUPYTERLAB_BIND_ADDR="$BIND_ADDR" \
   JUPYTERLAB_PORT="$PORT" \
-  JUPYTER_PATH="$RUNTIME/kernels" \
+  JUPYTER_PATH="$RUNTIME" \
   PYTHONPATH="$RUNTIME" \
   nohup "$VENV_PY" -m jupyterlab --config="$CONFIG" --no-browser \
     >>"$LOGS/jupyterlab.log" 2>&1 &
@@ -109,7 +109,8 @@ case "${1:-status}" in
     stop_service
     rm -rf "$VENV.next"
     "$PYTHON_BIN" -m venv "$VENV.next"
-    if ! "$VENV.next/bin/python" -m pip install --disable-pip-version-check -r "$target"; then
+    # shellcheck disable=SC2086
+    if ! "$VENV.next/bin/python" -m pip install --disable-pip-version-check --require-hashes ${JUPYTERLAB_PIP_ARGS:-} -r "$target"; then
       rm -rf "$VENV.next"
       start_service
       fail "upgrade failed; previous runtime restored"

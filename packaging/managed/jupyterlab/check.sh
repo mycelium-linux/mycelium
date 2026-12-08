@@ -15,6 +15,7 @@ fi
 if ! running "$JUPYTER_PID"; then
   port_free || fail "port $PORT is already in use on $BIND_ADDR"
 fi
+grep -q -- '--hash=sha256:' "$RECIPE_DIR/requirements.lock" || fail "requirements.lock has no wheel hashes; refusing unhashed install"
 [ -n "$SOIL_REPL" ] && [ ! -x "$SOIL_REPL" ] && log "warning: native Soil REPL is not executable at $SOIL_REPL; soil kernel will be installed but not runnable"
 log "ready: principal=$PRINCIPAL name=$NAME port=$PORT bind=$BIND_ADDR"
 log "runtime lock: $RECIPE_DIR/requirements.lock"

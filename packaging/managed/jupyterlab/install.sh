@@ -18,7 +18,8 @@ if [ "${JUPYTERLAB_SKIP_PIP:-0}" = "1" ]; then
   printf '%s\n' "$PYTHON_BIN" >"$VENV_PY_FILE"
 else
   [ -x "$VENV/bin/python" ] || "$PYTHON_BIN" -m venv "$VENV"
-  "$VENV/bin/python" -m pip install --disable-pip-version-check -r "$RECIPE_DIR/requirements.lock"
+  # shellcheck disable=SC2086
+  "$VENV/bin/python" -m pip install --disable-pip-version-check --require-hashes ${JUPYTERLAB_PIP_ARGS:-} -r "$RECIPE_DIR/requirements.lock"
   printf '%s\n' "$VENV/bin/python" >"$VENV_PY_FILE"
 fi
 chmod 600 "$VENV_PY_FILE"

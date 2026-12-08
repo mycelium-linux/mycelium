@@ -83,6 +83,8 @@ destroyed.
 - Managed-install only; no Spore package, no separate `soil-store` index entry.
 - `requirements.lock` and `provenance.json` are evidence, not signed manifest
   fields.
+- `requirements.lock` is hash-locked (`pip --require-hashes`), targeting CPython
+  3.14 on Linux x86_64 and macOS arm64. Other targets fail closed.
 - The source manifest is unsigned. The existing release/catalog trust owner must
   sign it with `signer`/`signature` non-empty before managed apply or Store
   one-click install. Until the accepted signature scope covers them,
