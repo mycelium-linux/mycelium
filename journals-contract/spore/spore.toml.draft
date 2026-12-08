@@ -34,3 +34,61 @@ kind = "web"
 [denied]
 "wasi:filesystem" = ["the host owns the Desktop/VFS root; no ambient host path"]
 host = ["process", "secrets", "environment", "raw-filesystem"]
+
+[[actions]]
+id = "journals.list"
+title = "List journals"
+input = "soil:journals.control/list@0.1.0"
+requires = ["soil:journals.control"]
+callers = ["human", "agent"]
+expose = ["ui", "mcp"]
+idempotent = true
+
+[[actions]]
+id = "journals.create"
+title = "Create journal"
+input = "soil:journals.control/create@0.1.0"
+requires = ["soil:journals.control"]
+callers = ["human", "agent"]
+expose = ["ui", "mcp"]
+idempotent = false
+
+[[actions]]
+id = "journals.open"
+title = "Open journal"
+input = "soil:journals.control/open@0.1.0"
+requires = ["soil:journals.control"]
+callers = ["human", "agent"]
+expose = ["ui", "mcp"]
+idempotent = true
+
+[[actions]]
+id = "journals.edit-cell"
+title = "Insert/update/move/delete a cell"
+input = "soil:journals.control/cell-mutation@0.1.0"
+requires = ["soil:journals.control"]
+callers = ["human", "agent"]
+expose = ["ui", "mcp"]
+idempotent = false
+
+[[actions]]
+id = "journals.execute"
+title = "Execute a journal cell"
+input = "soil:journals.execution/execute@0.1.0"
+requires = ["soil:journals.execution"]
+callers = ["human", "agent"]
+expose = ["ui", "mcp"]
+idempotent = false
+
+[[actions]]
+id = "journals.receipts"
+title = "Read execution receipts"
+input = "soil:journals.execution/receipts@0.1.0"
+requires = ["soil:journals.execution"]
+callers = ["human", "agent"]
+expose = ["ui", "mcp"]
+idempotent = true
+
+[presentation]
+badge = "J"
+color = "#8b9dff"
