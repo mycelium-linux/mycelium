@@ -61,6 +61,18 @@ fn main() {
         }
         return;
     }
+    // Side-effect-free version probe. This must run before package/daemon
+    // configuration so an installer can identify a downloaded artifact without
+    // creating state, starting a daemon, or reading an enrollment.
+    if args.len() == 1 {
+        match args[0].as_str() {
+            "--version" | "-V" => {
+                println!("{}", self_check());
+                return;
+            }
+            _ => {}
+        }
+    }
     if let Err(error) = packaged::configure_cli() {
         eprintln!("mycelium: {error}");
         std::process::exit(1);

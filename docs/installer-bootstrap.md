@@ -18,7 +18,7 @@ platform adapter.
     SSH signer;
   - exact target entry and `artifact_digest`;
   - optional `MYCELIUM_RELEASE_KEYS` signer allowlist;
-  - binary digest checked and `mycelium _self-check` executed before replacement.
+  - binary digest checked and `mycelium --version` executed before replacement (`_self-check` remains a compatibility fallback).
 - Atomic install to `$PREFIX/bin/mycelium`; the previous binary is retained as
   `mycelium.previous` for `--rollback`.
 - Idempotent rerun; unchanged digest is not rewritten.

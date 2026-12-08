@@ -123,6 +123,12 @@ TARGET=wrong-target
 expect_fail "rejects a manifest without this target" verify_release "$WORK/manifest.json" "$WORK/manifest.json.sig" "$release/mycelium"
 TARGET=x86_64-unknown-linux-musl
 
+cp "$WORK/manifest.json" "$WORK/wrong-channel.json"
+cp "$WORK/manifest.json.sig" "$WORK/wrong-channel.json.sig"
+CHANNEL=stable
+expect_fail "rejects a manifest for a different channel" verify_release "$WORK/wrong-channel.json" "$WORK/wrong-channel.json.sig" "$release/mycelium"
+CHANNEL=canary
+
 expect_fail "rejects a missing manifest signature" verify_release "$WORK/manifest.json" "$WORK/missing.sig" "$release/mycelium"
 
 TRUSTED_KEYS=deadbeef

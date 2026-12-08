@@ -161,6 +161,14 @@ sha256_file() {
     fi
 }
 
+# Canonical side-effect-free probe. New binaries implement --version; the
+# older _self-check remains a compatibility fallback for already-verified
+# artifacts.
+probe_binary() {
+    "$1" --version >/dev/null 2>&1 && return 0
+    "$1" _self-check >/dev/null 2>&1
+}
+
 # Verify the pinned SSH signature over the manifest, then the exact target entry
 # and the binary digest. The manifest never supplies commands or service names.
 verify_release() {
@@ -171,7 +179,6 @@ verify_release() {
     [ -s "$signature" ] || die "missing release manifest signature"
     command -v ssh-keygen >/dev/null 2>&1 || die "ssh-keygen is required to verify the release"
     allowed=$(mktemp "${TMPDIR:-/tmp}/mycelium-allowed.XXXXXX")
-    trap 'rm -f "$allowed"' EXIT INT TERM
     printf 'release@fpl.dev %s\n' "$SSH_SIGNER" >"$allowed"
     ssh-keygen -Y verify -f "$allowed" -I release@fpl.dev \
         -n mycelium-release -s "$signature" <"$manifest" >/dev/null 2>&1 \
@@ -181,7 +188,10 @@ verify_release() {
     [ -n "$entry" ] || die "release manifest has no entry for $TARGET"
     digest=$(printf '%s' "$entry" | sed -n 's/.*"artifact_digest": *"\([^"]*\)".*/\1/p')
     signer=$(printf '%s' "$entry" | sed -n 's/.*"signer": *"\([^"]*\)".*/\1/p')
+    entry_channel=$(printf '%s' "$entry" | sed -n 's/.*"channel": *"\([^"]*\)".*/\1/p')
     [ -n "$digest" ] || die "release manifest entry for $TARGET has no artifact digest"
+    [ "$entry_channel" = "$CHANNEL" ] \
+        || die "release manifest entry is for channel '$entry_channel', not '$CHANNEL'"
     actual=$(sha256_file "$binary")
     [ "$actual" = "$digest" ] || die "binary digest mismatch (expected $digest, got $actual)"
     if [ -n "$TRUSTED_KEYS" ]; then
@@ -192,7 +202,6 @@ verify_release() {
         [ "$trusted" = 1 ] || die "release signer $signer is not among MYCELIUM_RELEASE_KEYS"
     fi
     rm -f "$allowed"
-    trap - EXIT INT TERM
     VERIFIED_DIGEST=$digest
     VERIFIED_SIGNER=$signer
 }
@@ -216,7 +225,7 @@ install_release() {
     verify_release "$manifest" "$signature" "$binary"
     # A digest proves bytes, not that those bytes run on this host. Refuse a
     # wrong-architecture/corrupt executable before replacing the current one.
-    "$binary" _self-check >/dev/null 2>&1 \
+    probe_binary "$binary" \
         || die "release binary failed to execute (wrong architecture or corrupt artifact)"
     say "install: verified signer ${VERIFIED_SIGNER%...} digest ${VERIFIED_DIGEST%...}"
     mkdir -p "$BINDIR"
@@ -242,7 +251,7 @@ rollback_binary() {
     [ -x "$previous" ] || die "no previous binary to roll back to"
     # Validate the candidate before touching the current binary; a truncated
     # .previous must not destroy a working install.
-    "$previous" _self-check >/dev/null 2>&1 \
+    probe_binary "$previous" \
         || die "previous binary is not executable; current binary was not changed"
     if [ "$DRY_RUN" = 1 ]; then
         say "install: would restore $previous over $dest"
