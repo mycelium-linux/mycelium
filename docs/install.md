@@ -54,7 +54,7 @@ the DNS resolver, the frontdoor, and `geode` from one command.
 | User services | LaunchAgents | `systemd --user` units |
 | Root tunnel / DNS | LaunchDaemons | systemd system units |
 | DNS suffix routing | `/etc/resolver/<suffix>` | systemd-resolved 258+ delegate; older hosts use a root stub and rewrite `/etc/resolv.conf` after backing it up |
-| VFS mount | macFUSE | `/dev/fuse` |
+| VFS mount | FUSE-T (preferred, user-space) or macFUSE | `/dev/fuse` |
 | `fungOS.app` | Installed from an app bundle | macOS-only; skipped, while the Soil CLI/runtime still install |
 | `Mycelium.app` | Menu bar app; installed from `dist/macos` or `--menubar-app` | macOS-only; no menu bar surface on Linux |
 
@@ -236,7 +236,11 @@ not write files, start services, or ask for sudo.
   paths). `mycelium dns resolver init` refuses to create a policy without it.
   The installer retires legacy `mycelium-dns-resolver` user agents before it
   applies the current resolver; the current root service/unit is persistent.
-- **VFS FUSE**: macFUSE on macOS, `/dev/fuse` on Linux. Without it the VFS
+- **VFS FUSE**: FUSE-T (preferred) or macFUSE on macOS, `/dev/fuse` on Linux.
+  `--fuse-backend auto` selects FUSE-T when it is already installed, otherwise
+  an already-installed macFUSE; `--fuse-backend fuse-t|macfuse|none` pins the
+  choice. The installer never installs or approves either backend, and it leaves
+  an already-mounted VFS mount point untouched. Without a backend the VFS
   binaries are installed but the mount service is skipped.
 - **Linux services**: a systemd host with a user session for the VFS, Soil, and
   user DNS units. A host without a user bus keeps the written units but cannot

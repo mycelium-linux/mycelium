@@ -66,7 +66,7 @@ These are not built by the installer but are required by at least one component.
 | `cargo`, `rustc` | source builds | no prebuilt binaries |
 | `unzip` | `fungOS.app` archive install | macOS `--app-url` |
 | `jq` | installer overlay detection (optional) | DNS zone parsing fallback |
-| `macFUSE` / `libfuse` + `/dev/fuse` | VFS mount | VFS component |
+| `FUSE-T` (preferred on macOS) or `macFUSE` / `libfuse` + `/dev/fuse` | VFS mount | VFS component |
 | `systemd` user + system manager | Linux services | Linux installs |
 | `systemd-resolved` 258+ | Linux DNS suffix delegation | preferred Linux DNS path |
 | `ca-certificates` / `update-ca-certificates` | Linux frontdoor trust | operator `--trust-cert` |

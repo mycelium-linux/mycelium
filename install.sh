@@ -86,6 +86,12 @@ FRONTDOOR=ask
 TRUST_CERT=ask
 PROFILE=full
 VFS_ROLE=full
+# macOS VFS backend: auto prefers FUSE-T (user-space) and falls back to an
+# already-approved macFUSE. Explicit values never silently fall back.
+FUSE_BACKEND=${MYCELIUM_FUSE_BACKEND:-auto}
+FUSE_T_LIB=${MYCELIUM_FUSE_T_LIB:-/usr/local/lib/libfuse-t.dylib}
+FUSE_T_MOUNT=${MYCELIUM_FUSE_T_MOUNT:-/usr/local/bin/mount_fuse-t}
+MACFUSE_FS=${MYCELIUM_MACFUSE_FS:-/Library/Filesystems/macfuse.fs}
 DECLARED=
 CLAIM=
 CLAIM_FILE=
@@ -177,6 +183,10 @@ Profiles:
   --vfs-role full|cache  VFS mount role (default full). cache keeps writes on the
                          authority and pulls content into a local cache, which is
                          what a flash-backed node wants.
+  --fuse-backend auto|fuse-t|macfuse|none
+                         macOS VFS backend (default auto: use FUSE-T when present,
+                         otherwise an already-installed macFUSE). An explicit
+                         backend never silently falls back.
 
 Component inputs:
   --overlay CIDR         IPv6 prefix this node owns (detected when possible)
@@ -1202,9 +1212,84 @@ install_geode() {
     return 1
 }
 
+# FUSE-T is the user-space macOS backend; macFUSE is the kernel-extension
+# backend. The installer may select a backend that is already installed, but it
+# never installs, approves, or forces either one. A selection is evidence about
+# the host, not authority to change its security posture.
+fuse_backend_available() {
+    case "$1" in
+        fuse-t)
+            [ -e "$FUSE_T_LIB" ] || [ -x "$FUSE_T_MOUNT" ]
+            ;;
+        macfuse)
+            [ -d "$MACFUSE_FS" ]
+            ;;
+        none)
+            return 0
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
+resolve_fuse_backend() {
+    if [ "$(uname -s)" != Darwin ]; then
+        if [ "$FUSE_BACKEND" = linux ]; then return 0; fi
+        if [ "$FUSE_BACKEND" != auto ] && [ "$FUSE_BACKEND" != none ]; then
+            die "--fuse-backend $FUSE_BACKEND is macOS-only"
+        fi
+        if [ -e /dev/fuse ]; then FUSE_BACKEND=linux; else FUSE_BACKEND=none; fi
+        return 0
+    fi
+    case "$FUSE_BACKEND" in
+        auto)
+            if fuse_backend_available fuse-t; then
+                FUSE_BACKEND=fuse-t
+            elif fuse_backend_available macfuse; then
+                FUSE_BACKEND=macfuse
+            else
+                FUSE_BACKEND=none
+            fi
+            ;;
+        fuse-t|macfuse)
+            fuse_backend_available "$FUSE_BACKEND" || return 1
+            ;;
+        none)
+            ;;
+        *)
+            die "--fuse-backend must be auto, fuse-t, macfuse, or none, not $FUSE_BACKEND"
+            ;;
+    esac
+}
+
+fuse_backend_label() {
+    case "$1" in
+        fuse-t) printf 'FUSE-T (user-space)' ;;
+        macfuse) printf 'macFUSE' ;;
+        linux) printf 'Linux FUSE' ;;
+        *) printf 'none' ;;
+    esac
+}
+
+# `mount` is the one read-only source that works on both supported macOS
+# versions. The mount point is a path this installer owns, so an exact suffix
+# match is enough; it must not be treated as a generic path prefix.
+fuse_mount_active() {
+    mount 2>/dev/null | grep -F " on $1 (" >/dev/null 2>&1
+}
+
 install_vfs() {
+    if ! resolve_fuse_backend; then
+        warn "the requested FUSE backend ($FUSE_BACKEND) is not installed; the VFS CLI is installed but the mount is skipped"
+        FUSE_BACKEND=none
+    fi
     if [ "$DRY_RUN" = 1 ]; then
-        note "would build/install fungos-vfs and its user services (role $VFS_ROLE)"
+        if [ "$(uname -s)" = Darwin ]; then
+            note "would build/install fungos-vfs and its user services (role $VFS_ROLE, FUSE backend $(fuse_backend_label "$FUSE_BACKEND"))"
+        else
+            note "would build/install fungos-vfs and its user services (role $VFS_ROLE)"
+        fi
         return 0
     fi
     vfs_bin=""
@@ -1222,8 +1307,8 @@ install_vfs() {
         fi
         say "Building fungos-vfs"
         ( cd "$src" && run cargo build --release --locked -p fungos-vfs -p fungos-vfs-unibus )
-        if { [ "$(uname -s)" = Darwin ] && [ -d /Library/Filesystems/macfuse.fs ]; } \
-            || { [ "$(uname -s)" = Linux ] && [ -e /dev/fuse ]; }; then
+        if { [ "$(uname -s)" = Darwin ] && [ "${FUSE_BACKEND:-none}" != none ]; } \
+            || { [ "$(uname -s)" = Linux ] && [ "${FUSE_BACKEND:-none}" != none ] && [ -e /dev/fuse ]; }; then
             ( cd "$src" && run cargo build --release --locked -p fungos-vfs-fuse ) || true
         fi
         vfs_bin="$src/target/release"
@@ -1233,13 +1318,18 @@ install_vfs() {
     done
     mkdir_p "$VFS_ROOT" "$VFS_MOUNT" "$HOME/.local/share/fungos/vfs"
     if [ "$(uname -s)" = Darwin ]; then
-        if [ ! -d /Library/Filesystems/macfuse.fs ]; then
-            warn "macFUSE is not installed; the VFS CLI is installed but the mount is skipped"
-        elif [ -x "$LOCAL_BIN/fungos-vfs-fuse" ]; then
+        if ! resolve_fuse_backend; then
+            warn "the requested FUSE backend ($FUSE_BACKEND) is not installed; the VFS CLI is installed but the mount is skipped"
+        elif [ "$FUSE_BACKEND" = none ]; then
+            warn "neither FUSE-T nor macFUSE is installed; the VFS CLI is installed but the mount is skipped"
+        elif [ ! -x "$LOCAL_BIN/fungos-vfs-fuse" ]; then
+            warn "fungos-vfs-fuse is unavailable; the mount service is skipped"
+        elif fuse_mount_active "$VFS_MOUNT"; then
+            warn "$VFS_MOUNT is already mounted; leaving the active mount and its backend untouched"
+        else
+            note "using FUSE backend: $(fuse_backend_label "$FUSE_BACKEND")"
             install_launch_agent dev.fungos.vfs-fuse "$LOCAL_BIN/fungos-vfs-fuse" "$HOME/Library/Logs/fungOS/fuse.log" \
                 --root "$VFS_ROOT" --mount "$VFS_MOUNT" --role "$VFS_ROLE"
-        else
-            warn "fungos-vfs-fuse is unavailable; the mount service is skipped"
         fi
         if [ -n "$VFS_CONFIG" ] && [ -f "$VFS_CONFIG" ] && [ -x "$LOCAL_BIN/fungos-vfs-provider" ]; then
             install_launch_agent dev.fungos.vfs-content "$LOCAL_BIN/fungos-vfs-provider" "$HOME/Library/Logs/fungOS/content.log" \
@@ -1250,7 +1340,9 @@ install_vfs() {
             warn "fungos-vfs-provider is unavailable; the content service is skipped"
         fi
     else
-        if [ ! -e /dev/fuse ]; then
+        if [ "$FUSE_BACKEND" = none ]; then
+            warn "the FUSE mount is disabled; the VFS CLI is installed but the mount is skipped"
+        elif [ ! -e /dev/fuse ]; then
             warn "/dev/fuse is unavailable; the VFS CLI is installed but the mount is skipped"
         elif [ -x "$LOCAL_BIN/fungos-vfs-fuse" ]; then
             install_user_unit fungos-vfs-fuse "$LOCAL_BIN/fungos-vfs-fuse" \
@@ -2076,6 +2168,14 @@ parse_args() {
             --no-frontdoor) FRONTDOOR=no; declared FRONTDOOR; shift ;;
             --profile) [ $# -ge 2 ] || die "--profile needs a name"; PROFILE=$2; shift 2 ;;
             --vfs-role) [ $# -ge 2 ] || die "--vfs-role needs full or cache"; VFS_ROLE=$2; declared VFS_ROLE; shift 2 ;;
+            --fuse-backend)
+                [ $# -ge 2 ] || die "--fuse-backend needs auto, fuse-t, macfuse, or none"
+                FUSE_BACKEND=$2
+                case "$FUSE_BACKEND" in
+                    auto|fuse-t|macfuse|none) ;;
+                    *) die "--fuse-backend must be auto, fuse-t, macfuse, or none, not $FUSE_BACKEND" ;;
+                esac
+                shift 2 ;;
             --trust-cert) TRUST_CERT=yes; shift ;;
             --no-trust-cert) TRUST_CERT=no; shift ;;
             --local-frontdoor|--local-gateway) LOCAL_FRONTDOOR=1; shift ;;
