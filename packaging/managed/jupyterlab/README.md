@@ -28,6 +28,9 @@ signed by the existing release/catalog trust path.
   listing layer.
 - `requirements.lock` and `provenance.json` are evidence, not signed managed
   manifest fields unless the canonical owner adds them.
+- `requirements.lock` is hash-locked and installed with `pip --require-hashes`.
+  It targets CPython 3.14 on Linux x86_64 and macOS arm64; other targets fail
+  closed until their wheel hashes are added.
 - This source manifest is intentionally unsigned. The existing release/catalog
   trust owner must sign it with the existing key; `signer` and `signature` must
   be non-empty for acceptance. Until the signer/signature scope is confirmed,

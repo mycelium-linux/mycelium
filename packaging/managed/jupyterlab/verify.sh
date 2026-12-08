@@ -6,9 +6,9 @@ RECIPE_DIR=${MYCELIUM_MANAGED_DIR:-$(CDPATH= cd -- "$(dirname "$0")" && pwd)}
 validate_principal
 resolve_bind
 "$STATE/bin/jupyterlabctl" status
-python3 - "$BIND_ADDR" "$PORT" "$TOKEN_FILE" "$RUNTIME/kernels" "$DISABLE_LEASE" "$NAME" <<'PY'
-import json, sys, urllib.error, urllib.request
-host, port, token_file, kernels, no_lease, name = sys.argv[1:7]
+python3 - "$BIND_ADDR" "$PORT" "$TOKEN_FILE" "$RUNTIME/kernels" "$DISABLE_LEASE" "$NAME" "$SOIL_REPL" <<'PY'
+import json, os, sys, urllib.error, urllib.request
+host, port, token_file, kernels, no_lease, name, soil_repl = sys.argv[1:8]
 if ':' in host and not host.startswith('['):
     host = '[' + host + ']'
 base = f'http://{host}:{port}'
@@ -41,5 +41,7 @@ print(json.dumps({'anon': anon, 'auth': auth, 'lab': lab, 'static': static,
                   'logical_name': name, 'lease_enabled': no_lease != '1'}, sort_keys=True))
 if anon != 403 or auth != 200 or lab != 200 or static != 200 or start not in (200, 201) or delete not in (204, 200):
     raise SystemExit('verify failed')
+if os.access(soil_repl, os.X_OK) and 'soil' not in spec:
+    raise SystemExit('verify failed: optional Soil REPL is executable but soil kernelspec is not discovered')
 PY
 log "verify: PASS"
