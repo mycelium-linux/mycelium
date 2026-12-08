@@ -1,0 +1,80 @@
+{
+  "blockers": [
+    "Frontdoor explicit SAN renewal and single-service reload",
+    "JW/JM FPL Auth scopes",
+    "JW MCP OAuth/identity/principal onboarding",
+    "jm write authority",
+    "live VFS editor grants",
+    "per-principal kernel mapping over shared FPL storage",
+    "Geode refs/provider registration",
+    "permanent travel lease label fix"
+  ],
+  "commits": [
+    "e3aa711c32d61860e41ad955a66a621a99397067",
+    "6fb656c3b852798d6904aa8e7de066cad6e0a293",
+    "abaabd7d78728aac3fe609024666f7fe6dec1537",
+    "d8a35af5ccdb9ab1ff5f2406507b44420d6d3c50"
+  ],
+  "independent_batty": {
+    "fpl_status": 200,
+    "personal_status_with_fpl_token": 403
+  },
+  "instances": {
+    "fpl": {
+      "bind": "100.80.85.86",
+      "id": "jupyterlab-fpl-8921",
+      "pid": 2976223,
+      "port": 8921,
+      "route": "jupyter-fpl.myc",
+      "url": "https://jupyter-fpl.myc"
+    },
+    "personal": {
+      "bind": "100.80.85.86",
+      "id": "jupyterlab-personal-8922",
+      "pid": 2976521,
+      "port": 8922,
+      "route": "jupyter-personal.myc",
+      "url": "https://jupyter-personal.myc"
+    }
+  },
+  "leases": {
+    "fpl": {
+      "endpoint": "http://100.80.85.86:8921",
+      "name": "jupyter-fpl.myc",
+      "service_id": "service/87a7134985e83ac40cbb0e3e3d4d889093f9c8564db4f3ec5aab28eeebe3a67f/application/jupyter-fpl"
+    },
+    "personal": {
+      "endpoint": "http://100.80.85.86:8922",
+      "name": "jupyter-personal.myc",
+      "service_id": "service/87a7134985e83ac40cbb0e3e3d4d889093f9c8564db4f3ec5aab28eeebe3a67f/application/jupyter-personal"
+    }
+  },
+  "leases_status": "published; temporary normalization of pre-existing invalid travel.myc label to travel",
+  "provider_record_sha256": "ac3f5e583a330ab5e039bf2efa03e3fd533cd52c1a1a66ef3ec5a71af25dd845",
+  "route_status": "302 from Studio/Agora",
+  "status": "routes_live_tls_san_pending",
+  "studio_proof": {
+    "cross_fpl_token_personal": 403,
+    "cross_personal_token_fpl": 403,
+    "fpl_anon": 403,
+    "fpl_auth": 200,
+    "fpl_create": 201,
+    "fpl_delete": 204,
+    "fpl_lab": 200,
+    "fpl_open": 200,
+    "personal_anon": 403,
+    "personal_auth": 200,
+    "personal_create": 201,
+    "personal_delete": 204,
+    "personal_lab": 200,
+    "personal_open": 200
+  },
+  "tls": {
+    "openssl_verify_return": "62 (hostname mismatch)",
+    "renew_dry_run": {
+      "agora": "17 route and catalog names",
+      "studio": "65 route and catalog names"
+    },
+    "status": "SAN mismatch"
+  }
+}
