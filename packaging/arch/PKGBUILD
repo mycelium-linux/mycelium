@@ -1,0 +1,33 @@
+# Maintainer: Mycelium release engineering
+# Candidate first-party recipe only. The signed release digest must replace the
+# placeholder below before this is published to AUR or an Omarchy repository.
+pkgname=mycelium
+pkgver=0.1.4
+pkgrel=1
+pkgdesc="Mycelium control plane, daemon and VFS client"
+arch=('x86_64' 'aarch64')
+url="https://github.com/mycelium-linux/mycelium"
+license=('MIT' 'Apache-2.0')
+depends=()
+makedepends=()
+provides=('mycelium')
+conflicts=('mycelium-bin')
+options=('!strip' '!debug')
+
+source_x86_64=("https://github.com/mycelium-linux/mycelium/releases/download/v${pkgver}/mycelium-v${pkgver}-x86_64-unknown-linux-musl.tar.gz")
+source_aarch64=("https://github.com/mycelium-linux/mycelium/releases/download/v${pkgver}/mycelium-v${pkgver}-aarch64-unknown-linux-musl.tar.gz")
+sha256sums_x86_64=('REPLACE_WITH_SIGNED_RELEASE_SHA256')
+sha256sums_aarch64=('REPLACE_WITH_SIGNED_RELEASE_SHA256')
+
+package() {
+  install -d "$pkgdir/usr/lib/mycelium" "$pkgdir/usr/bin" "$pkgdir/usr/share/doc/mycelium"
+  for binary in mycelium myceliumd mycelium-frontdoor mycelium-ingress \
+    mycelium-dns-resolver geoded mycelium-vfs iroh-tun; do
+    install -Dm755 "$srcdir/$binary" "$pkgdir/usr/lib/mycelium/$binary"
+  done
+  install -Dm755 "$srcdir/mycelium" "$pkgdir/usr/bin/mycelium"
+  install -Dm755 "$srcdir/mycelium-vfs" "$pkgdir/usr/bin/mycelium-vfs"
+  install -Dm644 "$srcdir/LICENSE" "$pkgdir/usr/share/doc/mycelium/LICENSE"
+  install -Dm644 "$srcdir/LICENSE-APACHE" "$pkgdir/usr/share/doc/mycelium/LICENSE-APACHE"
+  install -Dm644 "$srcdir/BUILD-INFO" "$pkgdir/usr/share/doc/mycelium/BUILD-INFO"
+}
