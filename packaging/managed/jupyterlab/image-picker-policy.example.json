@@ -1,9 +1,0 @@
-{
-  "schema": "mycelium.jupyter.image_picker.policy.v1",
-  "default_desktop": "fpl",
-  "users": {},
-  "desktops": {
-    "fpl": {"allowed_images": [], "allow_prod": false}
-  },
-  "images": {}
-}

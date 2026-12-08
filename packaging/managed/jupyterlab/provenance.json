@@ -61,17 +61,5 @@
     "in_manifest": false,
     "token_generated_at_install": true,
     "token_mode": "0600"
-  },
-  "image_picker": {
-    "file": "image_picker.py",
-    "sha256": "0bb9fe5aeb26e75f10d80a2669766ec855eb2eafc21777797766113f5db344d3",
-    "policy_example": "image-picker-policy.example.json",
-    "policy_schema": "mycelium.jupyter.image_picker.policy.v1",
-    "enabled_by_default": false,
-    "uses": "existing Loam image list/status/start API; policy references image IDs",
-    "mutations": [
-      "explicit attach of non-prod image only"
-    ],
-    "prod_attach": false
   }
 }
