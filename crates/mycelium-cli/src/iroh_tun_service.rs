@@ -77,7 +77,7 @@ pub fn wrapper(plan: &Plan) -> String {
         )
     };
     format!(
-        "#!/bin/sh\nset -eu\nexport MYCELIUM_NO_AUTOSTART=1\nexport PATH=/usr/bin:/bin:/usr/sbin:/sbin\n'{iroh_tun}' \\\n  --tun '{tun}' --mtu 1280 --refresh-secs 15 \\\n  --secret \"$(cat '{key}')\" \\\n  --status-file '{status}' \\\n  --mycelium '{mycelium}' &\nchild=$!\n{address_assign}\nif [ $assigned -ne 1 ]; then\n  echo \"iroh-tun: could not assign {overlay} to {tun}\" >&2\n  kill $child 2>/dev/null || true\n  exit 1\nfi\nwait $child\n"
+        "#!/bin/sh\nset -eu\nexport MYCELIUM_NO_AUTOSTART=1\nexport PATH=/usr/bin:/bin:/usr/sbin:/sbin\numask 022\n[ -e '{status}' ] || : >'{status}'\nchmod 644 '{status}' 2>/dev/null || true\n'{iroh_tun}' \\\n  --tun '{tun}' --mtu 1280 --refresh-secs 15 \\\n  --secret \"$(cat '{key}')\" \\\n  --status-file '{status}' \\\n  --mycelium '{mycelium}' &\nchild=$!\n{address_assign}\nif [ $assigned -ne 1 ]; then\n  echo \"iroh-tun: could not assign {overlay} to {tun}\" >&2\n  kill $child 2>/dev/null || true\n  exit 1\nfi\nwait $child\n"
     )
 }
 
@@ -112,6 +112,8 @@ mod tests {
         assert!(text.contains("--secret \"$(cat '/Users/founder/.mycelium/iroh-tun.key')\""));
         assert!(text.contains("fd7a::1/128"));
         assert!(text.contains("wait $child"));
+        assert!(text.contains("umask 022"));
+        assert!(text.contains("chmod 644"));
         assert!(
             !text.contains("/Users/founder/.local/bin"),
             "root must not run user binaries"

@@ -979,6 +979,15 @@ write_root_file() {
     run_sudo chmod "$mode" "$dest"
 }
 
+write_iroh_tun_config() {
+    tun=$1
+    overlay=$2
+    # --write is the persistence boundary: without it this command only prints
+    # a plan and a reboot leaves the daemon with no tunnel config.
+    "$LOCAL_BIN/mycelium" iroh-tun config --tun "$tun" --overlay "$overlay" \
+        --mtu 1280 --external true --enabled true --status "$STATUS_PATH" --write >/dev/null
+}
+
 install_vpn() {
     if [ "$DRY_RUN" = 1 ]; then
         note "would build/install iroh-tun and a root-owned tunnel service"
@@ -1029,8 +1038,7 @@ install_vpn() {
         /*) ;;
         *) die "--status must be an absolute path" ;;
     esac
-    if ! "$LOCAL_BIN/mycelium" iroh-tun config --tun "$tun" --overlay "$overlay" \
-        --mtu 1280 --external true --enabled true --status "$STATUS_PATH" >/dev/null; then
+    if ! write_iroh_tun_config "$tun" "$overlay"; then
         die "installed mycelium rejected the external iroh-tun config; use a checkout with the unified-install change (--source <dir>)"
     fi
 
@@ -1056,6 +1064,9 @@ set -eu
 export MYCELIUM_HOME='$MYCELIUM_HOME'
 export MYCELIUM_NO_AUTOSTART=1
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+umask 022
+[ -e '$STATUS_PATH' ] || : >'$STATUS_PATH'
+chmod 644 '$STATUS_PATH' 2>/dev/null || true
 '$ROOT_LIBEXEC/iroh-tun' \\
   --tun '$tun' --mtu 1280 --refresh-secs 15 \\
   --secret "\$(cat '$key')" \\
