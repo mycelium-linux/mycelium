@@ -1,0 +1,12 @@
+// DRAFT plugin boundary for a future compiled Loam adapter.
+// It follows the existing fungos:mcp@0.1.0 fixture shape: export the public
+// contract and import loam:plugin/ipc@0.1.0. The adapter sidecar is working;
+// this wasm module is not built in this lane.
+package fungos:journals@0.1.0;
+
+world plugin {
+  export soil:journals/control@0.1.0;
+  export soil:journals/execution@0.1.0;
+  export soil:journals/session@0.1.0;
+  import loam:plugin/ipc@0.1.0;
+}

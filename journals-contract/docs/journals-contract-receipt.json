@@ -1,0 +1,56 @@
+{
+  "blockers": [
+    "JW/JM FPL scopes and JW MCP identity",
+    "live VFS/ACL and shared Desktop root",
+    "stable URL route publication",
+    "Jupyter provider registration/Geode",
+    "compiled Loam wasm adapter/Linux WIT generator",
+    "recipe nested-directory ACL hook"
+  ],
+  "components": {
+    "adapter": "journals-contract/jupyter-mcp-journals-ipc.py",
+    "loam_plugin_draft": "journals-contract/loam-plugin/plugin.wit",
+    "provider_record": "journals-contract/providers/jupyter.provider.json",
+    "spore_draft": "journals-contract/spore/spore.toml.draft",
+    "tend": "journals-contract/tend/journals.soil",
+    "wit": "journals-contract/wit/soil-journals.wit"
+  },
+  "fpl_instance": {
+    "id": "jupyterlab-fpl-8921",
+    "local_url": "http://127.0.0.1:8921",
+    "logical_status": 404,
+    "logical_url": "https://jupyter-fpl.myc"
+  },
+  "hashes": {
+    "adapter": "68e5b44b4177cf09245d2afdc59a6c1397c8f91b7480f4d4a7876816b01b9679",
+    "mcp_record": "516ae55afc9f729b42c4134877faeb9afe09c36aa7a663b1a44a962bd2148053",
+    "provider": "7055e573719779ec7c5a49a8ac13e8440aa17345c54d3da22f30385acdc9fb42",
+    "wit": "462ac942a8e3e3326927801e51b60b43e60dbb62837d4743e37eeb8b47dd8535"
+  },
+  "inventory": {
+    "existing_journals_wit": false,
+    "existing_mcp_registry": true,
+    "existing_spore_manifest": false,
+    "jupyter_provider_registered": false,
+    "jupyter_recipe_is_spore": false,
+    "linux_wit_generator": false,
+    "proposed_wit": "soil:journals@0.1.0",
+    "witin_convention": "soil:<domain>@<semver>"
+  },
+  "preserved": {
+    "existing_jupyter": true,
+    "existing_jw_jm": true,
+    "loam_eval": true,
+    "notebooks_sessions": true,
+    "production_auth_route": true
+  },
+  "status": "working_fpl_dev_storage_adapter_not_registered",
+  "tests": {
+    "adapter_mutations": "PASS",
+    "cross_instance": "separate roots/kernels 404",
+    "execution_receipt": "stored, status=error due missing Soil REPL",
+    "mcp_projection_mutations": "PASS",
+    "stale_cas": "PASS (conflict)",
+    "vfs_snapshot": "PASS"
+  }
+}

@@ -1,0 +1,37 @@
+; Convenience Tend/Soil projection of soil:journals@0.1.0.
+; This is intentionally thin: the host owns storage, revisions and execution.
+; The production generated binding is expected from the canonical WIT generator;
+; this source names the same operations and argument order for review.
+
+(defun journals/list (prefix cursor limit)
+  (host-call "soil:journals.control" "list" (list prefix cursor limit)))
+
+(defun journals/create (path title)
+  (host-call "soil:journals.control" "create" (list path title)))
+
+(defun journals/open (path)
+  (host-call "soil:journals.control" "open" (list path)))
+
+(defun journals/insert-cell (path revision index kind source)
+  (host-call "soil:journals.control" "insert-cell"
+             (list path revision index kind source)))
+
+(defun journals/update-cell (path revision cell-id source)
+  (host-call "soil:journals.control" "update-cell"
+             (list path revision cell-id source)))
+
+(defun journals/move-cell (path revision cell-id index)
+  (host-call "soil:journals.control" "move-cell"
+             (list path revision cell-id index)))
+
+(defun journals/delete-cell (path revision cell-id)
+  (host-call "soil:journals.control" "delete-cell"
+             (list path revision cell-id)))
+
+(defun journals/execute (path revision cell-id)
+  (host-call "soil:journals.execution" "execute"
+             (list path revision cell-id)))
+
+(defun journals/receipts (path limit)
+  (host-call "soil:journals.execution" "receipts"
+             (list path limit)))

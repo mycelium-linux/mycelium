@@ -1,0 +1,36 @@
+# DRAFT — owner review input, not an installed or signed Spore.
+# The existing JupyterLab recipe is a managed host install, not a Spore package.
+schema = 1
+
+[spore]
+id = "dev.fungos.journals"
+name = "journals"
+version = "0.1.0"
+license = "MIT"
+summary = "Desktop-scoped typed journals over the existing Jupyter service and Loam IPC adapter"
+
+[engine]
+soil = ">=0.1"
+target = "wasm32-wasip2"
+abi = { journals = "0.1.0" }
+
+# A real package needs the compiled Loam IPC plugin/module and its spore.lock.
+# This file intentionally does not pretend that the module exists.
+# [module]
+# path = "module.wasm"
+
+[launch]
+default = "web"
+
+[[surfaces]]
+name = "web"
+kind = "web"
+
+[grants]
+"soil:journals.control" = "typed notebook create/list/open and cell mutations through revision CAS"
+"soil:journals.execution" = "execute a Soil/markdown journal cell in the Desktop instance and read receipts"
+"soil:journals.session" = "return the stable Desktop-scoped open URL and session descriptor"
+
+[denied]
+"wasi:filesystem" = ["the host owns the Desktop/VFS root; no ambient host path"]
+host = ["process", "secrets", "environment", "raw-filesystem"]
