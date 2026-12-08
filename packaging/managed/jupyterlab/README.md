@@ -20,6 +20,16 @@ signed by the existing release/catalog trust path.
   `mycelium-linux/mycelium/packaging/managed/jupyterlab/`, reviewed through the
   normal mycelium PR/CI and loaded with
   `mycelium managed --catalog packaging/managed`.
+## Optional image picker
+
+`image_picker.py` is an optional Jupyter server extension. It lists only images
+allowed for the authenticated desktop from an owner-supplied policy, and reads
+pid/generation/scopes/capabilities from the existing Loam image API. It is
+disabled unless `JUPYTERLAB_IMAGE_PICKER=1` and a policy file is installed. The
+policy references existing image IDs; it does not create a second image
+registry. Production attach is refused; no automatic attach or image mutation
+occurs.
+
 ## Soil syntax highlighting
 
 The managed Soil kernel advertises JupyterLab 4.6.7's built-in Common Lisp

@@ -37,3 +37,10 @@ c.IdentityProvider.allow_password_change = False
 c.FileContentsManager.use_atomic_writing = True
 c.FileContentsManager.pre_save_hook = pre_save_hook
 c.FileContentsManager.post_save_hook = post_save_hook
+
+# Optional image picker. Disabled unless the installer explicitly enables it
+# and supplies the host-owned policy. The policy references existing Loam image
+# IDs; it is not a second image registry.
+if os.environ.get("JUPYTERLAB_IMAGE_PICKER", "0") == "1":
+    os.environ.setdefault("IMAGE_PICKER_POLICY", str(state / "image-picker-policy.json"))
+    c.ServerApp.jpserver_extensions = {"image_picker": True}

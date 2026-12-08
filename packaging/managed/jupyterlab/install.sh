@@ -31,6 +31,8 @@ chmod 600 "$TOKEN_FILE"
 
 cp "$RECIPE_DIR/jupyter_server_config.py" "$CONFIG"
 cp "$RECIPE_DIR/acl_hooks.py" "$RUNTIME/acl_hooks.py"
+cp "$RECIPE_DIR/image_picker.py" "$RUNTIME/image_picker.py"
+if [ -f "$RECIPE_DIR/image-picker-policy.example.json" ]; then cp "$RECIPE_DIR/image-picker-policy.example.json" "$STATE/image-picker-policy.example.json"; fi
 cp "$RECIPE_DIR/common.sh" "$RUNTIME/common.sh"
 cp "$RECIPE_DIR/lifecycle.sh" "$STATE/bin/jupyterlabctl"
 cp "$RECIPE_DIR/requirements.lock" "$STATE/requirements.lock"
@@ -46,7 +48,7 @@ json.dump(spec, open(dst, 'w'), indent=2)
 open(dst, 'a').write('\n')
 PY
 chmod 700 "$STATE/bin/jupyterlabctl" "$RUNTIME/common.sh"
-chmod 600 "$CONFIG" "$TOKEN_FILE" "$RUNTIME/acl_hooks.py" "$RUNTIME/kernels/soil/"*.py "$RUNTIME/kernels/soil/kernel.json"
+chmod 600 "$CONFIG" "$TOKEN_FILE" "$RUNTIME/acl_hooks.py" "$RUNTIME/image_picker.py" "$STATE/image-picker-policy.example.json" "$RUNTIME/kernels/soil/"*.py "$RUNTIME/kernels/soil/kernel.json"
 
 cat >"$LEASE_MANIFEST" <<LEASE
 [spore]

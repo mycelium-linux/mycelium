@@ -1,9 +1,9 @@
 {
   "id": "jupyterlab",
   "title": "JupyterLab (optional)",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "channel": "beta",
-  "summary": "Optional JupyterLab service with a provisional Soil kernel and Lisp-style Soil syntax highlighting, per-principal notebook storage and existing Frontdoor/lease integration.",
+  "summary": "Optional JupyterLab service with Soil syntax highlighting and an optional desktop-scoped image picker backed by existing Loam images.",
   "platforms": [
     "x86_64-unknown-linux-gnu",
     "aarch64-apple-darwin"
