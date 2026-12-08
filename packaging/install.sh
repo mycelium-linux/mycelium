@@ -250,6 +250,14 @@ run_setup() {
     [ -x "$MYC" ] || die "mycelium was not installed at $MYC"
     if [ "$ENROLL" = no ]; then
         say "install: skipping enrollment (--no-enroll)"
+        # A binary-only fixture has no daemon/frontdoor/identity yet. Doctor is
+        # still run, but its service failures are reported without turning a
+        # successful binary install into a failed install. Enrolled installs
+        # remain fail-closed below.
+        if ! "$MYC" doctor; then
+            say "install: doctor reported missing enrollment/services (expected with --no-enroll)"
+        fi
+        return 0
     elif [ -n "$CLAIM" ]; then
         claim_file=${MYCELIUM_HOME:-$HOME/.mycelium}/claim.txt
         mkdir -p "$(dirname "$claim_file")"

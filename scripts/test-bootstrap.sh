@@ -168,6 +168,17 @@ if (install_release) >/dev/null 2>&1; then fail "non-executable artifact was ins
 [ "$(sha256_file "$BINDIR/mycelium")" = "$old_digest" ] || fail "non-executable artifact replaced the current binary"
 ok "rejects a signed artifact that cannot execute on this host"
 
+# --no-enroll does not turn a missing-enrollment doctor failure into install failure
+cat >"$BINDIR/mycelium" <<'BIN'
+#!/bin/sh
+if [ "${1:-}" = doctor ]; then exit 1; fi
+exit 0
+BIN
+chmod 755 "$BINDIR/mycelium"
+ENROLL=no
+if ! run_setup >/dev/null 2>&1; then fail "--no-enroll failed on a doctor warning"; fi
+ok "--no-enroll reports doctor failures without failing the binary install"
+
 # --- previous-binary rollback -------------------------------------------------
 printf '#!/bin/sh\nexit 0\n' >"$BINDIR/mycelium.previous"
 chmod 755 "$BINDIR/mycelium.previous"
