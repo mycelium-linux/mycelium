@@ -3982,6 +3982,48 @@ fn persist_last_known_good(destination: &std::path::Path) -> Result<(), ClientEr
     Ok(())
 }
 
+/// Stage the current binary as `.previous` with the same all-or-nothing rules
+/// as the bootstrap: copy to a sibling temp, verify the full digest, fsync, and
+/// only then rename over the known-good rollback copy.
+fn stage_previous_binary(
+    destination: &std::path::Path,
+    previous: &std::path::Path,
+) -> Result<(), ClientError> {
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+    let temporary = previous.with_extension("previous.tmp");
+    let _ = std::fs::remove_file(&temporary);
+    std::fs::copy(destination, &temporary).map_err(ClientError::Io)?;
+    let mode = std::fs::metadata(destination)
+        .map_err(ClientError::Io)?
+        .permissions()
+        .mode();
+    std::fs::set_permissions(&temporary, std::fs::Permissions::from_mode(mode))
+        .map_err(ClientError::Io)?;
+    let original = std::fs::read(destination).map_err(ClientError::Io)?;
+    let staged = std::fs::read(&temporary).map_err(ClientError::Io)?;
+    if mycelium_peer_protocol::sha256_hex(&original) != mycelium_peer_protocol::sha256_hex(&staged)
+    {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(ClientError::Protocol(
+            "rollback staging digest mismatch; current and prior rollback copy unchanged".into(),
+        ));
+    }
+    if let Ok(mut file) = std::fs::OpenOptions::new().append(true).open(&temporary) {
+        file.sync_all().map_err(ClientError::Io)?;
+    }
+    if let Err(error) = std::fs::rename(&temporary, previous) {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(ClientError::Io(error));
+    }
+    if let Some(parent) = previous.parent() {
+        if let Ok(dir) = std::fs::File::open(parent) {
+            let _ = dir.sync_all();
+        }
+    }
+    Ok(())
+}
+
 fn activation_journal(
     state: &str,
     previous: Option<&str>,
@@ -4039,6 +4081,7 @@ async fn activate_update(
         .map(|bytes| mycelium_peer_protocol::sha256_hex(&bytes))
         .map_err(ClientError::Io)?;
     persist_last_known_good(destination)?;
+    stage_previous_binary(destination, &previous)?;
     activation_journal(
         "activating",
         Some(&previous_digest),
@@ -4059,12 +4102,8 @@ async fn activate_update(
         let _ = client.request(&Request::Shutdown).await;
         tokio::time::sleep(std::time::Duration::from_millis(250)).await;
     }
-    if previous.exists() {
-        std::fs::remove_file(&previous).map_err(ClientError::Io)?;
-    }
-    std::fs::rename(destination, &previous).map_err(ClientError::Io)?;
     if let Err(error) = std::fs::rename(&candidate, destination) {
-        let _ = std::fs::rename(&previous, destination);
+        let _ = std::fs::remove_file(&candidate);
         return Err(ClientError::Io(error));
     }
     start_daemon(supervisor, destination)?;

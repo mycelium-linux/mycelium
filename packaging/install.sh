@@ -206,6 +206,31 @@ verify_release() {
     VERIFIED_SIGNER=$signer
 }
 
+# Stage the currently installed binary as the rollback copy. The previous
+# known-good copy is never overwritten until the new copy is complete, has the
+# same full digest, and has been synced; all work is on the same filesystem.
+stage_previous_backup() {
+    dest=$1
+    previous=$2
+    temporary="${previous}.tmp.$$"
+    rm -f "$temporary"
+    if ! cp -p "$dest" "$temporary"; then
+        rm -f "$temporary"
+        return 1
+    fi
+    sync
+    if [ "$(sha256_file "$temporary")" != "$(sha256_file "$dest")" ]; then
+        rm -f "$temporary"
+        return 1
+    fi
+    if ! mv -f "$temporary" "$previous"; then
+        rm -f "$temporary"
+        return 1
+    fi
+    sync
+    return 0
+}
+
 install_release() {
     BINDIR=$PREFIX/bin
     if [ "$DRY_RUN" = 1 ]; then
@@ -214,7 +239,7 @@ install_release() {
     fi
     base=${BASE%/}/$CHANNEL/$TARGET
     tmpdir=$(mktemp -d "${TMPDIR:-/tmp}/mycelium-bootstrap.XXXXXX")
-    trap 'rm -rf "$tmpdir" "${BINDIR:-}/.mycelium.$$"' EXIT INT TERM
+    trap 'rm -rf "$tmpdir" "${BINDIR:-}/.mycelium.$$" "${BINDIR:-}/mycelium.previous.tmp.$$"' EXIT INT TERM
     manifest=$tmpdir/release-manifests.json
     signature=$tmpdir/release-manifests.json.sig
     binary=$tmpdir/mycelium
@@ -234,7 +259,12 @@ install_release() {
         say "install: $dest is already current"
     else
         # Keep the old binary until the verified candidate is fully staged.
-        if [ -f "$dest" ]; then cp -p "$dest" "$dest.previous"; fi
+        # A failed/ENOSPC backup leaves both the current binary and the prior
+        # rollback copy untouched.
+        if [ -f "$dest" ]; then
+            stage_previous_backup "$dest" "$dest.previous" \
+                || die "cannot stage rollback copy; current binary and prior rollback copy unchanged"
+        fi
         cp "$binary" "$BINDIR/.mycelium.$$"
         chmod 755 "$BINDIR/.mycelium.$$"
         mv -f "$BINDIR/.mycelium.$$" "$dest"
@@ -273,7 +303,8 @@ run_setup() {
         # successful binary install into a failed install. Enrolled installs
         # remain fail-closed below.
         if ! "$MYC" doctor --binary-only; then
-            die "binary-only readiness check failed"
+            say "install: binary-only readiness check failed"
+            return 1
         fi
         return 0
     elif [ -n "$CLAIM" ]; then
@@ -293,7 +324,10 @@ run_setup() {
         say ""
     fi
     say "install: checking the node"
-    "$MYC" doctor || die "doctor reported a problem"
+    if ! "$MYC" doctor; then
+        say "install: node readiness check failed"
+        return 1
+    fi
     say "install: systems nominal"
 }
 

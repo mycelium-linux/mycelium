@@ -190,7 +190,7 @@ if (install_release) >/dev/null 2>&1; then fail "non-executable artifact was ins
 [ "$(sha256_file "$BINDIR/mycelium")" = "$old_digest" ] || fail "non-executable artifact replaced the current binary"
 ok "rejects a signed artifact that cannot execute on this host"
 
-# --no-enroll does not turn a missing-enrollment doctor failure into install failure
+# --no-enroll uses binary-only doctor and fails closed on its failure.
 cat >"$BINDIR/mycelium" <<'BIN'
 #!/bin/sh
 if [ "${1:-}" = doctor ]; then exit 1; fi
@@ -198,8 +198,8 @@ exit 0
 BIN
 chmod 755 "$BINDIR/mycelium"
 ENROLL=no
-if ! run_setup >/dev/null 2>&1; then fail "--no-enroll failed on a doctor warning"; fi
-ok "--no-enroll reports doctor failures without failing the binary install"
+if run_setup >/dev/null 2>&1; then fail "--no-enroll ignored a binary-only doctor failure"; fi
+ok "--no-enroll binary-only doctor failure fails closed"
 
 # A truncated .previous must not destroy the working binary.
 cp "$BINDIR/mycelium" "$WORK/good-current"
@@ -218,6 +218,26 @@ rollback_binary >/dev/null
 [ -x "$BINDIR/mycelium" ] || fail "rollback removed the current binary"
 [ -f "$BINDIR/mycelium.failed" ] || fail "rollback did not retain the failed binary"
 ok "rollback restores the previous executable and retains the failed one"
+
+# --- rollback staging is all-or-nothing ------------------------------------
+stage_dir=$WORK/stage
+mkdir -p "$stage_dir"
+printf 'current\n' >"$stage_dir/mycelium"
+printf 'old-rollback\n' >"$stage_dir/mycelium.previous"
+chmod 500 "$stage_dir"
+if ( stage_previous_backup "$stage_dir/mycelium" "$stage_dir/mycelium.previous" ); then
+    chmod 700 "$stage_dir"
+    fail "unwritable/ENOSPC-like backup failure was not reported"
+fi
+chmod 700 "$stage_dir"
+[ "$(cat "$stage_dir/mycelium")" = current ] || fail "failed backup changed current binary"
+[ "$(cat "$stage_dir/mycelium.previous")" = old-rollback ] || fail "failed backup overwrote known-good rollback"
+ok "failed/ENOSPC-like backup preserves current and prior rollback copy"
+
+stage_previous_backup "$stage_dir/mycelium" "$stage_dir/mycelium.previous"
+[ "$(cat "$stage_dir/mycelium.previous")" = current ] || fail "verified backup did not become rollback copy"
+[ "$(cat "$stage_dir/mycelium")" = current ] || fail "backup changed current binary"
+ok "verified backup atomically replaces the rollback copy"
 
 # Source-level guard: no distro package manager or service fork was added.
 ! grep -Eq 'apt-get|dnf |pacman|zypper|apk add|brew install' "$ROOT/packaging/install.sh" \
