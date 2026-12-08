@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://journals.myc/schema/journals-install.v1.json",
+  "title": "mycelium.journals.install.v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "installation_id", "desktop", "binding", "paths", "sync"],
+  "properties": {
+    "schema": {"const": "mycelium.journals.install.v1"},
+    "installation_id": {"type": "string", "minLength": 1, "maxLength": 128},
+    "desktop": {"enum": ["fpl", "personal"]},
+    "binding": {
+      "oneOf": [
+        {"type": "null"},
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["mode", "provider", "owner", "name", "remote", "branch", "path_prefix", "visibility"],
+          "properties": {
+            "mode": {"enum": ["existing", "create"]},
+            "provider": {"const": "forge"},
+            "owner": {"type": "string", "pattern": "^[A-Za-z0-9_.-]+$"},
+            "name": {"type": "string", "pattern": "^[A-Za-z0-9_.-]+$"},
+            "remote": {"type": "string", "pattern": "^https://"},
+            "branch": {"type": "string", "pattern": "^[A-Za-z0-9._/-]+$"},
+            "path_prefix": {"type": "string", "pattern": "^[A-Za-z0-9._/-]*$"},
+            "visibility": {"enum": ["private"]}
+          }
+        }
+      ]
+    },
+    "paths": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["notebook_root", "vfs_root", "worktree"],
+      "properties": {
+        "notebook_root": {"type": "string"},
+        "vfs_root": {"type": "string"},
+        "worktree": {"type": "string"}
+      }
+    },
+    "sync": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled", "push", "debounce_seconds", "forced_push", "hydration_writes", "allow_public_repo", "allow_personal_data", "allow"],
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "push": {"type": "boolean"},
+        "debounce_seconds": {"type": "number", "minimum": 0, "maximum": 300},
+        "forced_push": {"const": false},
+        "hydration_writes": {"const": false},
+        "allow_public_repo": {"const": false},
+        "allow_personal_data": {"const": false},
+        "commit_policy": {"enum": ["one-commit-per-debounced-batch", "no-commit"]},
+        "allow": {"type": "array", "items": {"type": "string"}}
+      }
+    }
+  }
+}

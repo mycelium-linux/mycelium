@@ -53,17 +53,36 @@ def pending(vfs_root: pathlib.Path, allow: tuple[str, ...]) -> list[dict]:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--repo", required=True)
-    ap.add_argument("--notebook-root", required=True)
-    ap.add_argument("--vfs-root", required=True)
-    ap.add_argument("--state", required=True)
-    ap.add_argument("--prefix", default="fpl")
-    ap.add_argument("--debounce", type=float, default=5.0)
+    ap.add_argument("--config", default=os.environ.get("JOURNALS_INSTALL_CONFIG", ""))
+    ap.add_argument("--repo")
+    ap.add_argument("--notebook-root")
+    ap.add_argument("--vfs-root")
+    ap.add_argument("--state")
+    ap.add_argument("--prefix", default=None)
+    ap.add_argument("--debounce", type=float, default=None)
     ap.add_argument("--allow", action="append", default=[], help="exact notebook paths to sync")
     ap.add_argument("--once", action="store_true")
     ap.add_argument("--push", action="store_true")
     ap.add_argument("--direct-remote", default=os.environ.get("JOURNALS_DIRECT_REMOTE", ""))
     a = ap.parse_args()
+    if a.config:
+        cfg = json.loads(pathlib.Path(a.config).read_text())
+        if cfg.get("schema") != "mycelium.journals.install.v1":
+            raise SystemExit("unsupported install config schema")
+        if cfg.get("desktop") != "fpl" or not cfg.get("sync", {}).get("enabled"):
+            print(json.dumps({"skipped": "binding disabled for this Desktop installation", "desktop": cfg.get("desktop")}, indent=2)); return 0
+        a.repo = a.repo or cfg["paths"]["worktree"]
+        a.notebook_root = a.notebook_root or cfg["paths"]["notebook_root"]
+        a.vfs_root = a.vfs_root or cfg["paths"]["vfs_root"]
+        a.state = a.state or str(pathlib.Path(cfg["paths"]["worktree"]).parent / "sync-state.json")
+        a.prefix = a.prefix or cfg["binding"]["path_prefix"]
+        a.debounce = cfg["sync"]["debounce_seconds"] if a.debounce is None else a.debounce
+        a.allow = a.allow or list(cfg["sync"].get("allow") or [])
+        a.push = a.push or bool(cfg["sync"].get("push"))
+        a.direct_remote = a.direct_remote or cfg["binding"].get("remote", "")
+    for name in ("repo", "notebook_root", "vfs_root", "state"):
+        if not getattr(a, name): raise SystemExit(f"--{name.replace('_', '-')} or --config is required")
+    a.prefix = a.prefix or "fpl"; a.debounce = 5.0 if a.debounce is None else a.debounce
     repo = pathlib.Path(a.repo).resolve()
     root = pathlib.Path(a.notebook_root).resolve()
     vfs = pathlib.Path(a.vfs_root).resolve()

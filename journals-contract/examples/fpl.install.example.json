@@ -1,0 +1,33 @@
+{
+  "binding": {
+    "branch": "master",
+    "mode": "existing",
+    "name": "journals",
+    "owner": "FuturePresentLabs",
+    "path_prefix": "fpl",
+    "provider": "forge",
+    "remote": "https://github.com/FuturePresentLabs/journals.git",
+    "visibility": "private"
+  },
+  "desktop": "fpl",
+  "installation_id": "jupyterlab-fpl-8921",
+  "paths": {
+    "notebook_root": "/path/to/fpl/notebooks",
+    "vfs_root": "/path/to/fpl/vfs",
+    "worktree": "/path/to/journals-worktree"
+  },
+  "schema": "mycelium.journals.install.v1",
+  "sync": {
+    "allow": [
+      "projects/reactive-devex/journals/example.ipynb"
+    ],
+    "allow_personal_data": false,
+    "allow_public_repo": false,
+    "commit_policy": "one-commit-per-debounced-batch",
+    "debounce_seconds": 5,
+    "enabled": true,
+    "forced_push": false,
+    "hydration_writes": false,
+    "push": true
+  }
+}
