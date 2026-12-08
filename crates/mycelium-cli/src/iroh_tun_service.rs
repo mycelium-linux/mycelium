@@ -72,7 +72,12 @@ pub fn wrapper(plan: &Plan) -> String {
     let overlay = &plan.overlay;
     let key = plan.key.display();
     let status = plan.status.display();
-    let state_home = plan.key.parent().unwrap_or_else(|| Path::new("/"));
+    let state_home = plan
+        .key
+        .parent()
+        .unwrap_or_else(|| Path::new("/"))
+        .display()
+        .to_string();
     let mycelium_path = plan.mycelium();
     let iroh_tun_path = plan.iroh_tun();
     let mycelium = mycelium_path.display();
