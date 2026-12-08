@@ -18,6 +18,7 @@ pub async fn run(args: &[String]) -> Result<Vec<String>, String> {
     let rest = args.get(1..).unwrap_or(&[]);
     match args.first().map(String::as_str).unwrap_or("status") {
         "status" => status(rest).await,
+        "restart" => restart(rest).await,
         "config" => config(rest).await,
         "address" => address(rest).await,
         "install" | "repair" | "uninstall" => service(&args[0], rest),
@@ -52,6 +53,30 @@ async fn address(args: &[String]) -> Result<Vec<String>, String> {
         ]);
     }
     Ok(vec![format!("{address}/128")])
+}
+
+/// Canonical toggle intent used by the tray: restart the daemon-owned tunnel
+/// through the existing RPC, never by spawning a second manager.
+async fn restart(args: &[String]) -> Result<Vec<String>, String> {
+    let json = args.iter().any(|argument| argument == "--json");
+    if !args.iter().any(|argument| argument == "--write") {
+        return Err("iroh-tun restart needs --write".into());
+    }
+    if let Some(other) = args
+        .iter()
+        .find(|argument| argument.as_str() != "--json" && argument.as_str() != "--write")
+    {
+        return Err(format!("unknown iroh-tun restart argument `{other}`"));
+    }
+    let mut client = crate::connect().await.map_err(access)?;
+    let value = client
+        .call(&Request::IrohTunRestart { write: true })
+        .await
+        .map_err(access)?;
+    if json {
+        return Ok(vec![value.to_string()]);
+    }
+    Ok(render(&value))
 }
 
 async fn status(args: &[String]) -> Result<Vec<String>, String> {
