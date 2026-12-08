@@ -210,7 +210,7 @@ install_release() {
     verify_release "$manifest" "$signature" "$binary"
     # A digest proves bytes, not that those bytes run on this host. Refuse a
     # wrong-architecture/corrupt executable before replacing the current one.
-    "$binary" --version >/dev/null 2>&1 \
+    "$binary" _self-check >/dev/null 2>&1 \
         || die "release binary failed to execute (wrong architecture or corrupt artifact)"
     say "install: verified signer ${VERIFIED_SIGNER%...} digest ${VERIFIED_DIGEST%...}"
     mkdir -p "$BINDIR"
@@ -241,7 +241,7 @@ rollback_binary() {
     if [ -x "$dest" ]; then cp -p "$dest" "$BINDIR/mycelium.failed"; fi
     mv -f "$previous" "$dest"
     say "install: restored previous binary"
-    "$dest" --version >/dev/null 2>&1 || die "restored binary fails to execute"
+    "$dest" _self-check >/dev/null 2>&1 || die "restored binary fails to execute"
 }
 
 run_setup() {
