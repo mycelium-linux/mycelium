@@ -24,7 +24,7 @@
     "network": true,
     "root": false
   },
-  "signature": "85e42fe4f92d835f830b20001d6f88ba3f2efd46d4f7942e78fcee5d5d761065da1f3c2b2a7556e36c98a46d31206df6e533e4fe1a2ab5456c7af52564719f08",
+  "signature": "2a37ec71848528d01b30a7911c36308aaa5ba856c7d470b14c50d55bb3b2d92e941d32d4e409d9dddffdddc6bf8841a84fff20e9c58f6b144bafdec2667eac04",
   "signer": "14f549457cc7e979037abc8cc7812d4cae92f9b3d104fde4f6e17b239ebeb0f8",
   "steps": {
     "check": "check.sh",
@@ -34,5 +34,5 @@
   },
   "summary": "Optional JupyterLab service with a provisional Soil kernel and Lisp-style Soil syntax highlighting, per-principal notebook storage and existing Frontdoor/lease integration.",
   "title": "JupyterLab (optional)",
-  "version": "0.1.1"
+  "version": "0.1.2"
 }
