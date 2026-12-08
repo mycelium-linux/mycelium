@@ -19,6 +19,8 @@ pub async fn run(args: &[String]) -> Result<Vec<String>, String> {
     match args.first().map(String::as_str).unwrap_or("status") {
         "status" => status(rest).await,
         "restart" => restart(rest).await,
+        "connect" => set_enabled(true, rest).await,
+        "disconnect" => set_enabled(false, rest).await,
         "config" => config(rest).await,
         "address" => address(rest).await,
         "install" | "repair" | "uninstall" => service(&args[0], rest),
@@ -77,6 +79,28 @@ async fn restart(args: &[String]) -> Result<Vec<String>, String> {
         return Ok(vec![value.to_string()]);
     }
     Ok(render(&value))
+}
+
+/// Explicit user intent through the existing config + daemon RPC path. This
+/// does not spawn a manager, and an update never calls it.
+async fn set_enabled(enabled: bool, args: &[String]) -> Result<Vec<String>, String> {
+    if !args.iter().any(|argument| argument == "--write") {
+        return Err(format!(
+            "iroh-tun {} needs --write",
+            if enabled { "connect" } else { "disconnect" }
+        ));
+    }
+    if let Some(other) = args.iter().find(|argument| argument.as_str() != "--write") {
+        return Err(format!("unknown iroh-tun toggle argument `{other}`"));
+    }
+    let mut lines = config(&[
+        "--enabled".into(),
+        if enabled { "true" } else { "false" }.into(),
+        "--write".into(),
+    ])
+    .await?;
+    lines.extend(restart(&["--write".into()]).await?);
+    Ok(lines)
 }
 
 async fn status(args: &[String]) -> Result<Vec<String>, String> {
