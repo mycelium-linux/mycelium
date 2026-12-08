@@ -1,0 +1,36 @@
+{
+  "schema": "mycelium.managed.jupyterlab.provenance.v1",
+  "runtime": {
+    "source": "Exact freeze of the verified Agora JupyterLab 4.6.7 preview venv, 2026-12-08",
+    "requirements_lock_sha256": "9186d337e930da39173d45a0e877397d53700e4b86832fbac3322f7db80d21f2",
+    "direct_anchor_wheels": {
+      "jupyterlab-4.6.7": "82e0cf5e5b6e84783712a72248439089f8405f3d78ccae02f3a4e38d63584af3",
+      "jupyter_server-2.21.1": "2a6467606af7dbae2e7e31640030025969e15db6a649eae334af90415dc71dca",
+      "ipykernel-7.4.0": "a6757f790ddc5a6006b813d82da1a9dbb65b3a00f2b6607df776418c6566ec1c",
+      "websocket_client-1.9.2": "e1a673830a9c7bfa47b1cd3d5e4178f4c9651d80a4eab02c9c23a1c3ec6250ce"
+    }
+  },
+  "soil_kernel": {
+    "label": "provisional",
+    "owner_handoff_task": "soil-jupyter-kernel-1209",
+    "owner_patch_sha256": "171fe6e7d5817c268aaaf437ca2c92d6dbed672c84276542b4865f076c03a4be",
+    "canonical_acceptance": "separate owner decision; this recipe does not claim canonical kernel status",
+    "files": {
+      "soil_kernel.py": "2a66f6353c5c45e8ff9aa8a488a9f8800f6cce7f128396b5b860991238e5576d",
+      "launch.py": "9a64d04c33b716362a0a87eb9f5e34a53a7c2bfcb533e5ea9b953b546aad5bbe"
+    }
+  },
+  "service": {
+    "lease_kind": "jupyter",
+    "default_logical_name": "notebooks",
+    "route_owner": "existing signed application-owner lease + Frontdoor/DNS owner",
+    "recipe_edits_routes": false,
+    "recipe_edits_certificates": false,
+    "recipe_edits_dns": false
+  },
+  "secrets": {
+    "in_manifest": false,
+    "token_generated_at_install": true,
+    "token_mode": "0600"
+  }
+}
