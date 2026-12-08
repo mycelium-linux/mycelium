@@ -1073,6 +1073,15 @@ while [ ! -S '$MYCELIUM_HOME/myceliumd.sock' ]; do
   [ \$i -lt 300 ] || { echo "iroh-tun: myceliumd socket did not appear" >&2; exit 1; }
   sleep 1
 done
+# A socket is not a ready catalog. iroh-tun runs `mycelium services --json`
+# before it opens the tun; retry until that command answers, or the service
+# restart-loops on the first catalog read after boot.
+i=0
+while ! '$ROOT_LIBEXEC/mycelium' services --json >/dev/null 2>&1; do
+  i=\$((i+1))
+  [ \$i -lt 300 ] || { echo "iroh-tun: mycelium services did not become ready" >&2; exit 1; }
+  sleep 1
+done
 '$ROOT_LIBEXEC/iroh-tun' \\
   --tun '$tun' --mtu 1280 --refresh-secs 15 \\
   --secret "\$(cat '$key')" \\
