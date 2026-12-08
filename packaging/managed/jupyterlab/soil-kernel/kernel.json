@@ -1,6 +1,20 @@
 {
-  "argv": ["python", "{resource_dir}/launch.py", "-f", "{connection_file}"],
+  "argv": [
+    "python",
+    "{resource_dir}/launch.py",
+    "-f",
+    "{connection_file}"
+  ],
   "display_name": "Soil (provisional 17-test)",
   "language": "soil",
-  "env": {}
+  "env": {},
+  "language_info": {
+    "name": "soil",
+    "mimetype": "text/x-soil",
+    "file_extension": ".soil",
+    "codemirror_mode": {
+      "name": "Common Lisp",
+      "mime": "text/x-common-lisp"
+    }
+  }
 }

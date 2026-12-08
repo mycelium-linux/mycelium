@@ -276,7 +276,19 @@ class SoilKernel(Kernel):
     implementation_version = "0.2.0"
     language = "soil"
     language_version = "0.1"
-    language_info = {"name": "soil", "mimetype": "text/x-soil", "file_extension": ".soil"}
+    language_info = {
+        "name": "soil",
+        "mimetype": "text/x-soil",
+        "file_extension": ".soil",
+        # JupyterLab 4.6.7 resolves codemirror_mode through CodeMirror 6.
+        # Common Lisp is a built-in Lisp mode, so Soil cells get native
+        # comments/strings/numbers/def*/cond/let/if/defmacro coloring without
+        # a Python Soil parser or a second runtime.
+        "codemirror_mode": {
+            "name": "Common Lisp",
+            "mime": "text/x-common-lisp",
+        },
+    }
     banner = "Soil (native REPL adapter)"
 
     def __init__(self, **kwargs):

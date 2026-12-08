@@ -24,8 +24,21 @@
     "owner_patch_sha256": "171fe6e7d5817c268aaaf437ca2c92d6dbed672c84276542b4865f076c03a4be",
     "canonical_acceptance": "separate owner decision; this recipe does not claim canonical kernel status",
     "files": {
-      "soil_kernel.py": "2a66f6353c5c45e8ff9aa8a488a9f8800f6cce7f128396b5b860991238e5576d",
+      "soil_kernel.py": "284f2019518d21ac92455ea771872c517f959cb1b831062cb9eb2c8d187b47cb",
       "launch.py": "9a64d04c33b716362a0a87eb9f5e34a53a7c2bfcb533e5ea9b953b546aad5bbe"
+    },
+    "highlighting": {
+      "language_info": {
+        "name": "soil",
+        "mimetype": "text/x-soil",
+        "file_extension": ".soil",
+        "codemirror_mode": {
+          "name": "Common Lisp",
+          "mime": "text/x-common-lisp"
+        }
+      },
+      "jupyterlab_mode": "built-in Common Lisp (CodeMirror 6)",
+      "recipe": "soil-kernel/soil_kernel.py language_info + kernel.json"
     }
   },
   "service": {

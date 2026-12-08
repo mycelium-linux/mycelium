@@ -20,6 +20,14 @@ signed by the existing release/catalog trust path.
   `mycelium-linux/mycelium/packaging/managed/jupyterlab/`, reviewed through the
   normal mycelium PR/CI and loaded with
   `mycelium managed --catalog packaging/managed`.
+## Soil syntax highlighting
+
+The managed Soil kernel advertises JupyterLab 4.6.7's built-in Common Lisp
+CodeMirror 6 mode through `language_info.codemirror_mode`. Soil cells show
+colored comments, strings, numbers, `def*`/`cond`/`let`/`if`/`defmacro`
+keywords, symbols, and delimiters. This is metadata-only and does not add a
+Python Soil parser or a second runtime.
+
 - **Not a Spore.** Do not add a Spore package or a signed `soil-store` index
   entry for JupyterLab. A future optional launcher/UI facade is a separate task
   and must not install or manage Jupyter.
