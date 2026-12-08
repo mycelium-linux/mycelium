@@ -179,6 +179,14 @@ ENROLL=no
 if ! run_setup >/dev/null 2>&1; then fail "--no-enroll failed on a doctor warning"; fi
 ok "--no-enroll reports doctor failures without failing the binary install"
 
+# A truncated .previous must not destroy the working binary.
+cp "$BINDIR/mycelium" "$WORK/good-current"
+printf 'truncated' >"$BINDIR/mycelium.previous"
+chmod 755 "$BINDIR/mycelium.previous"
+if (rollback_binary) >/dev/null 2>&1; then fail "truncated previous binary was accepted"; fi
+[ "$(sha256_file "$BINDIR/mycelium")" = "$(sha256_file "$WORK/good-current")" ] || fail "failed rollback changed the current binary"
+ok "truncated previous binary is refused without changing the current binary"
+
 # --- previous-binary rollback -------------------------------------------------
 printf '#!/bin/sh\nexit 0\n' >"$BINDIR/mycelium.previous"
 chmod 755 "$BINDIR/mycelium.previous"

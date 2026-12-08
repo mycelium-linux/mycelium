@@ -234,6 +234,10 @@ rollback_binary() {
     dest=$BINDIR/mycelium
     previous=$BINDIR/mycelium.previous
     [ -x "$previous" ] || die "no previous binary to roll back to"
+    # Validate the candidate before touching the current binary; a truncated
+    # .previous must not destroy a working install.
+    "$previous" _self-check >/dev/null 2>&1 \
+        || die "previous binary is not executable; current binary was not changed"
     if [ "$DRY_RUN" = 1 ]; then
         say "install: would restore $previous over $dest"
         return 0
@@ -241,7 +245,6 @@ rollback_binary() {
     if [ -x "$dest" ]; then cp -p "$dest" "$BINDIR/mycelium.failed"; fi
     mv -f "$previous" "$dest"
     say "install: restored previous binary"
-    "$dest" _self-check >/dev/null 2>&1 || die "restored binary fails to execute"
 }
 
 run_setup() {
