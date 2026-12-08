@@ -244,8 +244,18 @@ fn value_of(args: &[String], index: &mut usize, flag: &str) -> Result<String, St
 }
 
 fn read_config() -> Result<Config, String> {
-    let path = Paths::under(&myceliumd::home_dir()).config;
-    match std::fs::read(&path) {
+    read_config_at(&Paths::under(&myceliumd::home_dir()).config)
+}
+
+fn read_config_at(path: &std::path::Path) -> Result<Config, String> {
+    match std::fs::read(path) {
+        Ok(bytes) if bytes.iter().all(u8::is_ascii_whitespace) => {
+            // An empty/corrupt known config used to make `config --write`
+            // impossible: read failed before the repair could be written. An
+            // empty file is treated as "no config" so the operator can repair
+            // it with an explicit --write.
+            Ok(Config::default())
+        }
         Ok(bytes) => {
             serde_json::from_slice(&bytes).map_err(|error| format!("{}: {error}", path.display()))
         }
@@ -257,15 +267,31 @@ fn read_config() -> Result<Config, String> {
 /// Atomic, because a half-written config is an operator intent the daemon would
 /// have to guess at.
 fn write_config(path: &std::path::Path, rendered: &str) -> Result<(), String> {
+    use std::io::Write;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|error| format!("create {}: {error}", parent.display()))?;
     }
     let temporary = path.with_extension("json.tmp");
-    std::fs::write(&temporary, format!("{rendered}\n"))
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(&temporary)
         .map_err(|error| format!("write {}: {error}", temporary.display()))?;
+    file.write_all(format!("{rendered}\n").as_bytes())
+        .map_err(|error| format!("write {}: {error}", temporary.display()))?;
+    file.sync_all()
+        .map_err(|error| format!("sync {}: {error}", temporary.display()))?;
+    drop(file);
     std::fs::rename(&temporary, path)
-        .map_err(|error| format!("install {}: {error}", path.display()))
+        .map_err(|error| format!("install {}: {error}", path.display()))?;
+    if let Some(parent) = path.parent() {
+        if let Ok(directory) = std::fs::File::open(parent) {
+            let _ = directory.sync_all();
+        }
+    }
+    Ok(())
 }
 
 fn access(error: ClientError) -> String {
@@ -335,6 +361,26 @@ mod tests {
             lines.contains("point at this node's own endpoint"),
             "{lines}"
         );
+    }
+
+    #[test]
+    fn an_empty_known_config_can_be_repaired_with_write() {
+        let dir = std::env::temp_dir().join(format!("iroh-config-empty-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("iroh-tun.json");
+        std::fs::write(&path, b"").unwrap();
+        let config = read_config_at(&path).expect("empty config is treated as unset");
+        assert!(config.tun.is_none());
+        let mut repaired = config;
+        repaired.tun = Some("mycelium0".into());
+        repaired.overlay = vec!["fd7a::1/128".into()];
+        let repaired = repaired.validate().unwrap();
+        let rendered = serde_json::to_string_pretty(&repaired).unwrap();
+        write_config(&path, &rendered).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        assert!(!bytes.is_empty());
+        assert!(serde_json::from_slice::<Config>(&bytes).is_ok());
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

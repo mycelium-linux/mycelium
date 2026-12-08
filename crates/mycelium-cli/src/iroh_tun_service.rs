@@ -43,6 +43,15 @@ impl Plan {
         }
     }
 
+    /// Plan against an explicit state home. The main installer's canonical
+    /// home is `MYCELIUM_HOME`; it must not become `$HOME/.mycelium` when a
+    /// root service is installed for `/var/lib/mycelium`.
+    pub fn with_state(user_home: &Path, state_home: &Path, tun: &str, overlay: &str) -> Self {
+        let mut plan = Self::new(user_home, tun, overlay);
+        plan.key = state_home.join("iroh-tun.key");
+        plan
+    }
+
     pub fn wrapper(&self) -> PathBuf {
         self.libexec.join("iroh-tun-root")
     }
@@ -106,6 +115,18 @@ mod tests {
     }
 
     #[test]
+    fn explicit_state_home_places_key_and_config_together() {
+        let plan = Plan::with_state(
+            Path::new("/var/lib"),
+            Path::new("/var/lib/mycelium"),
+            "mycelium0",
+            "fd7a::1/128",
+        );
+        assert_eq!(plan.key, Path::new("/var/lib/mycelium/iroh-tun.key"));
+        assert_eq!(home_env(&plan), Path::new("/var/lib/mycelium"));
+    }
+
+    #[test]
     fn the_wrapper_runs_the_root_copies_and_the_identity_address() {
         let text = wrapper(&plan());
         assert!(text.contains("/usr/local/libexec/mycelium/iroh-tun"));
@@ -144,12 +165,13 @@ pub fn run(action: &str, args: &[String]) -> Result<Vec<String>, String> {
     let mut overlay: Option<String> = None;
     let mut from: Option<PathBuf> = None;
     let mut user_home: Option<PathBuf> = None;
+    let mut state_home: Option<PathBuf> = None;
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
             "--dry-run" => dry_run = true,
             "--purge" => purge = true,
-            "--tun" | "--overlay" | "--from" | "--user-home" => {
+            "--tun" | "--overlay" | "--from" | "--user-home" | "--state-home" | "--path" => {
                 let flag = args[index].clone();
                 index += 1;
                 let value = args
@@ -161,6 +183,7 @@ pub fn run(action: &str, args: &[String]) -> Result<Vec<String>, String> {
                     "--overlay" => overlay = Some(value),
                     "--from" => from = Some(PathBuf::from(value)),
                     "--user-home" => user_home = Some(PathBuf::from(value)),
+                    "--state-home" | "--path" => state_home = Some(PathBuf::from(value)),
                     _ => unreachable!(),
                 }
             }
@@ -173,7 +196,16 @@ pub fn run(action: &str, args: &[String]) -> Result<Vec<String>, String> {
         "iroh-tun install needs --overlay (this node's /128, from `mycelium iroh-tun address`)"
             .to_owned()
     })?;
-    let plan = Plan::new(&home, &tun, &overlay);
+    let state_home = state_home
+        .or_else(|| std::env::var_os("MYCELIUM_HOME").map(PathBuf::from))
+        .unwrap_or_else(|| {
+            if is_root() && Path::new("/var/lib/mycelium").is_dir() {
+                PathBuf::from("/var/lib/mycelium")
+            } else {
+                home.join(".mycelium")
+            }
+        });
+    let plan = Plan::with_state(&home, &state_home, &tun, &overlay);
 
     match action {
         "install" => install(&plan, from.as_deref(), dry_run),
@@ -184,6 +216,13 @@ pub fn run(action: &str, args: &[String]) -> Result<Vec<String>, String> {
 }
 
 fn default_user_home() -> PathBuf {
+    // A root `iroh-tun install` must use the canonical state home when the
+    // caller supplies MYCELIUM_HOME; falling back to root's $HOME silently
+    // writes a config the user daemon never reads.
+    if let Some(home) = std::env::var_os("MYCELIUM_HOME") {
+        let home = PathBuf::from(home);
+        return home.parent().map(Path::to_path_buf).unwrap_or(home);
+    }
     std::env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("/"))
@@ -328,10 +367,9 @@ fn uninstall(plan: &Plan, purge: bool, dry_run: bool) -> Result<Vec<String>, Str
 }
 
 fn home_env(plan: &Plan) -> PathBuf {
-    // The config lives in the user's home even though root writes it.
+    // `key` is `<state-home>/iroh-tun.key`; the config is the sibling.
     plan.key
         .parent()
-        .and_then(|home| home.parent())
         .map(Path::to_path_buf)
         .unwrap_or_else(default_user_home)
 }
@@ -361,12 +399,9 @@ fn configure_tunnel(plan: &Plan, user_home: &Path) -> Result<(), String> {
             plan.status.to_str().unwrap_or_default(),
             "--write",
         ],
-        &[(
-            "MYCELIUM_HOME",
-            format!("{}/.mycelium", user_home.display()),
-        )],
+        &[("MYCELIUM_HOME", user_home.display().to_string())],
     )?;
-    let path = user_home.join(".mycelium/iroh-tun.json");
+    let path = user_home.join("iroh-tun.json");
     if let (Some((uid, gid)), Ok(_)) = (owned, std::fs::metadata(user_home)) {
         let _ = command(
             "chown",
