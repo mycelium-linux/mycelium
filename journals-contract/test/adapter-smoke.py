@@ -3,8 +3,8 @@ state=pathlib.Path('/home/ajmwagar/.mycelium/managed/jupyterlab-fpl')
 env=os.environ.copy()
 env.update({
  'JUPYTER_PROVIDER_FILE':'/home/ajmwagar/src/jupyterlab-deploy-1209/jupyter-mcp-provider.py',
- 'JUPYTER_URL':'http://127.0.0.1:8921',
- 'JUPYTER_PUBLIC_URL':'http://127.0.0.1:8921',
+ 'JUPYTER_URL':'http://100.80.85.86:8921',
+ 'JUPYTER_PUBLIC_URL':'https://jupyter-fpl.myc',
  'JUPYTER_ROOT':str(state/'principals/fpl/notebooks'),
  'JUPYTER_VFS_ROOT':'/home/ajmwagar/.local/share/fungos/desktops/fpl',
  'JUPYTER_VFS_PREFIX':'',
@@ -28,7 +28,7 @@ def call(method,payload=None):
 path='projects/reactive-devex/journals/journals-contract-test-1209.ipynb'
 # clean prior test file through contents API, without printing token
 try:
-    req=urllib.request.Request('http://127.0.0.1:8921/api/contents/'+path,headers={'Authorization':'token '+env['JUPYTER_TOKEN']},method='DELETE')
+    req=urllib.request.Request('http://100.80.85.86:8921/api/contents/'+path,headers={'Authorization':'token '+env['JUPYTER_TOKEN']},method='DELETE')
     urllib.request.urlopen(req,timeout=5)
 except Exception: pass
 created=call('create',{'path':path,'cells':[{'cell_type':'markdown','id':'intro','source':'# Contract test'},{'cell_type':'code','id':'demo','source':'(+ 40 2)'}]})
@@ -51,6 +51,6 @@ print('receipts-before',call('receipts',{'path':path,'limit':5})['payload']['rec
 p.stdin.close(); p.wait(timeout=5)
 # cleanup test notebook via API; leave receipt state
 try:
-    req=urllib.request.Request('http://127.0.0.1:8921/api/contents/'+path,headers={'Authorization':'token '+env['JUPYTER_TOKEN']},method='DELETE')
+    req=urllib.request.Request('http://100.80.85.86:8921/api/contents/'+path,headers={'Authorization':'token '+env['JUPYTER_TOKEN']},method='DELETE')
     urllib.request.urlopen(req,timeout=5); print('cleanup test notebook ok')
 except Exception as e: print('cleanup failed',type(e).__name__)

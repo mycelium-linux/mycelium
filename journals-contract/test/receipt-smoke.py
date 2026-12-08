@@ -2,7 +2,7 @@ import json, os, pathlib, subprocess, sys, urllib.request
 state=pathlib.Path('/home/ajmwagar/.mycelium/managed/jupyterlab-fpl')
 env=os.environ.copy(); env.update({
  'JUPYTER_PROVIDER_FILE':'/home/ajmwagar/src/jupyterlab-deploy-1209/jupyter-mcp-provider.py',
- 'JUPYTER_URL':'http://127.0.0.1:8921','JUPYTER_PUBLIC_URL':'http://127.0.0.1:8921',
+ 'JUPYTER_URL':'http://100.80.85.86:8921','JUPYTER_PUBLIC_URL':'https://jupyter-fpl.myc',
  'JUPYTER_ROOT':str(state/'principals/fpl/notebooks'),'JUPYTER_VFS_ROOT':'/home/ajmwagar/.local/share/fungos/desktops/fpl','JUPYTER_VFS_PREFIX':'','JUPYTER_DESKTOP':'fpl',
  'JUPYTER_STATE':str(state/'mcp-receipt-state.json'),'JUPYTER_LOCK':str(state/'mcp-receipt-locks'),'JUPYTER_VFS_BIN':'/home/ajmwagar/.local/bin/fungos-vfs',
  'JUPYTER_TOKEN':(state/'token').read_text().strip(),'MYCELIUM_MCP_SUBJECT':'journals-receipt-test','MYCELIUM_MCP_TENANT':'fpl'})
@@ -19,5 +19,5 @@ print('receipts',len(call('receipts',{'path':path,'limit':5})['payload']['receip
 p.stdin.close(); p.wait(timeout=5)
 if kid:
  try:
-  req=urllib.request.Request('http://127.0.0.1:8921/api/kernels/'+kid,headers={'Authorization':'token '+env['JUPYTER_TOKEN']},method='DELETE'); urllib.request.urlopen(req,timeout=5); print('kernel cleanup ok')
+  req=urllib.request.Request('http://100.80.85.86:8921/api/kernels/'+kid,headers={'Authorization':'token '+env['JUPYTER_TOKEN']},method='DELETE'); urllib.request.urlopen(req,timeout=5); print('kernel cleanup ok')
  except Exception as e: print('kernel cleanup',type(e).__name__)
