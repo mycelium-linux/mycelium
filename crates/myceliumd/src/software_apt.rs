@@ -98,7 +98,12 @@ fn parse_pacman_owner(output: &str) -> Result<String, Error> {
 
 fn parse_rpm_owner(output: &str) -> Result<String, Error> {
     let owner = output.trim();
-    if owner.is_empty() || owner.lines().count() != 1 || !identity(owner, true) {
+    let valid = !owner.is_empty()
+        && owner.len() <= 200
+        && owner
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b".+:~_-".contains(&byte));
+    if !valid || owner.lines().count() != 1 {
         return Err("unexpected rpm executable ownership".into());
     }
     Ok(owner.to_owned())
