@@ -41,8 +41,8 @@ ok "a source install leaves automatic updates off"
 ENABLE_UPDATES=ask
 RELEASE_VERSION=latest
 resolve_updates_default
-[ "$ENABLE_UPDATES" = yes ] || fail "a release install left updates off"
-ok "a release install enables automatic updates"
+[ "$ENABLE_UPDATES" = no ] || fail "a release install enabled automatic updates without opt-in"
+ok "a release install leaves automatic updates off unless opted in"
 
 ENABLE_UPDATES=no
 RELEASE_VERSION=latest
@@ -64,6 +64,11 @@ export STUB_LOG=$WORK/policy.log
 DRY_RUN=0
 ENABLE_UPDATES=yes
 RELEASE_CHANNEL=stable
+RELEASE_KEYS=deadbeef
+mkdir -p "$MYCELIUM_HOME"
+cat >"$MYCELIUM_HOME/release-source.json" <<JSON
+{"base":"https://example.invalid","channel":"stable","trusted_keys":["deadbeef"]}
+JSON
 apply_update_policy >/dev/null
 want='update policy enable --channel stable --write'
 got=$(cat "$STUB_LOG")

@@ -61,6 +61,18 @@ fn main() {
         }
         return;
     }
+    // Side-effect-free version probe. This must run before package/daemon
+    // configuration so an installer can identify a downloaded artifact without
+    // creating state, starting a daemon, or reading an enrollment.
+    if args.len() == 1 {
+        match args[0].as_str() {
+            "--version" | "-V" => {
+                println!("{}", self_check());
+                return;
+            }
+            _ => {}
+        }
+    }
     if let Err(error) = packaged::configure_cli() {
         eprintln!("mycelium: {error}");
         std::process::exit(1);
@@ -266,6 +278,7 @@ usage:
   mycelium update status [--channel CHANNEL] [--fleet] [--json]
   mycelium update report [--channel CHANNEL] [--json] [--fail-on-updates]
   mycelium update apply [--channel CHANNEL] [--path INSTALLED-BINARY] --write
+  mycelium update recover --write
   mycelium update fetch [--channel CHANNEL] [--source URL] --write
   mycelium update policy status [--json]
   mycelium update policy enable [--channel CHANNEL] [--minimum-age 15m] [--rollout-window 30m] [--retry-backoff 1h] --write
@@ -3154,6 +3167,9 @@ async fn update(args: &[String]) -> Result<Vec<String>, ClientError> {
     if args.first().map(String::as_str) == Some("auto-run") {
         return update_auto_run().await;
     }
+    if args.first().map(String::as_str) == Some("recover") {
+        return update_recover(args).await;
+    }
     let flags = parse_flags(args);
     let action = flags.rest.first().map(String::as_str).unwrap_or("status");
     let fail_on_updates = args.iter().any(|arg| arg == "--fail-on-updates");
@@ -3392,6 +3408,60 @@ fn update_policy_command(args: &[String]) -> Result<Vec<String>, ClientError> {
         },
         policy.channel
     )])
+}
+
+fn reconcile_activation_digest(
+    current: &str,
+    previous: Option<&str>,
+    candidate: Option<&str>,
+) -> &'static str {
+    if candidate == Some(current) {
+        "active"
+    } else if previous == Some(current) {
+        "rolled_back"
+    } else {
+        "unresolved"
+    }
+}
+
+async fn update_recover(args: &[String]) -> Result<Vec<String>, ClientError> {
+    if !args.iter().any(|arg| arg == "--write") {
+        return Err(ClientError::Rpc {
+            message: "update recovery requires --write".into(),
+            kind: "writes_not_permitted".into(),
+        });
+    }
+    let journal_path = update_state_dir().join("activation-journal.json");
+    let bytes = match std::fs::read(&journal_path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(vec!["no activation journal to recover".into()])
+        }
+        Err(error) => return Err(ClientError::Io(error)),
+    };
+    let mut journal: serde_json::Value =
+        serde_json::from_slice(&bytes).map_err(|error| err_usage(&error.to_string()))?;
+    let state = journal["state"].as_str().unwrap_or_default();
+    if state != "activating" {
+        return Ok(vec![format!("activation journal is already {state}")]);
+    }
+    let current = std::env::current_exe()
+        .ok()
+        .and_then(|path| std::fs::read(path).ok())
+        .map(|bytes| mycelium_peer_protocol::sha256_hex(&bytes))
+        .ok_or_else(|| err_usage("cannot read current executable for recovery"))?;
+    let previous = journal["previous_digest"].as_str();
+    let candidate = journal["candidate_digest"].as_str();
+    let reconciled = reconcile_activation_digest(&current, previous, candidate);
+    if reconciled == "unresolved" {
+        return Err(err_usage(
+            "current executable matches neither previous nor candidate; journal left activating for owner review",
+        ));
+    }
+    journal["state"] = serde_json::Value::String(reconciled.into());
+    journal["recovered_at"] = serde_json::Value::from(unix_now());
+    write_json_atomic(&journal_path, &journal)?;
+    Ok(vec![format!("reconciled activation journal: {reconciled}")])
 }
 
 async fn update_auto_run() -> Result<Vec<String>, ClientError> {
@@ -3906,6 +3976,130 @@ fn build_update_report(
     }
 }
 
+fn update_state_dir() -> std::path::PathBuf {
+    myceliumd::home_dir().join("updates")
+}
+
+fn write_json_atomic(path: &std::path::Path, value: &serde_json::Value) -> Result<(), ClientError> {
+    use std::io::Write;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(ClientError::Io)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+        }
+    }
+    let temporary = path.with_extension("json.tmp");
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(&temporary)
+        .map_err(ClientError::Io)?;
+    let rendered =
+        serde_json::to_vec_pretty(value).map_err(|error| err_usage(&error.to_string()))?;
+    file.write_all(&rendered).map_err(ClientError::Io)?;
+    file.sync_all().map_err(ClientError::Io)?;
+    drop(file);
+    std::fs::rename(&temporary, path).map_err(ClientError::Io)?;
+    if let Some(parent) = path.parent() {
+        if let Ok(dir) = std::fs::File::open(parent) {
+            let _ = dir.sync_all();
+        }
+    }
+    Ok(())
+}
+
+/// Keep the currently running binary outside the release overlay/cache. This is
+/// the local recovery anchor: a failed candidate can be replaced without
+/// touching the network or the overlay.
+fn persist_last_known_good(destination: &std::path::Path) -> Result<(), ClientError> {
+    use std::os::unix::fs::PermissionsExt;
+    let directory = update_state_dir();
+    std::fs::create_dir_all(&directory).map_err(ClientError::Io)?;
+    let _ = std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700));
+    let target = directory.join("last-known-good");
+    let temporary = directory.join(".last-known-good.tmp");
+    std::fs::copy(destination, &temporary).map_err(ClientError::Io)?;
+    let mode = std::fs::metadata(destination)
+        .map_err(ClientError::Io)?
+        .permissions()
+        .mode();
+    std::fs::set_permissions(&temporary, std::fs::Permissions::from_mode(mode))
+        .map_err(ClientError::Io)?;
+    if let Ok(file) = std::fs::File::open(&temporary) {
+        let _ = file.sync_all();
+    }
+    std::fs::rename(&temporary, &target).map_err(ClientError::Io)?;
+    if let Some(parent) = target.parent() {
+        if let Ok(dir) = std::fs::File::open(parent) {
+            let _ = dir.sync_all();
+        }
+    }
+    Ok(())
+}
+
+/// Stage the current binary as `.previous` with the same all-or-nothing rules
+/// as the bootstrap: copy to a sibling temp, verify the full digest, fsync, and
+/// only then rename over the known-good rollback copy.
+fn stage_previous_binary(
+    destination: &std::path::Path,
+    previous: &std::path::Path,
+) -> Result<(), ClientError> {
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+    let temporary = previous.with_extension("previous.tmp");
+    let _ = std::fs::remove_file(&temporary);
+    std::fs::copy(destination, &temporary).map_err(ClientError::Io)?;
+    let mode = std::fs::metadata(destination)
+        .map_err(ClientError::Io)?
+        .permissions()
+        .mode();
+    std::fs::set_permissions(&temporary, std::fs::Permissions::from_mode(mode))
+        .map_err(ClientError::Io)?;
+    let original = std::fs::read(destination).map_err(ClientError::Io)?;
+    let staged = std::fs::read(&temporary).map_err(ClientError::Io)?;
+    if mycelium_peer_protocol::sha256_hex(&original) != mycelium_peer_protocol::sha256_hex(&staged)
+    {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(ClientError::Protocol(
+            "rollback staging digest mismatch; current and prior rollback copy unchanged".into(),
+        ));
+    }
+    if let Ok(mut file) = std::fs::OpenOptions::new().append(true).open(&temporary) {
+        file.sync_all().map_err(ClientError::Io)?;
+    }
+    if let Err(error) = std::fs::rename(&temporary, previous) {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(ClientError::Io(error));
+    }
+    if let Some(parent) = previous.parent() {
+        if let Ok(dir) = std::fs::File::open(parent) {
+            let _ = dir.sync_all();
+        }
+    }
+    Ok(())
+}
+
+fn activation_journal(
+    state: &str,
+    previous: Option<&str>,
+    candidate: Option<&str>,
+    error: Option<&str>,
+) -> Result<(), ClientError> {
+    let value = serde_json::json!({
+        "schema": "mycelium.update.activation.v1",
+        "state": state,
+        "previous_digest": previous,
+        "candidate_digest": candidate,
+        "error": error,
+        "updated_at": unix_now(),
+        "last_known_good": update_state_dir().join("last-known-good").display().to_string(),
+    });
+    write_json_atomic(&update_state_dir().join("activation-journal.json"), &value)
+}
+
 async fn activate_update(
     client: &mut Client,
     artifact: &std::path::Path,
@@ -3938,6 +4132,20 @@ async fn activate_update(
     if !check.status.success() {
         return Err(err_usage("candidate binary failed self-check"));
     }
+    let previous_digest = std::fs::read(destination)
+        .map(|bytes| mycelium_peer_protocol::sha256_hex(&bytes))
+        .map_err(ClientError::Io)?;
+    let candidate_digest = std::fs::read(&candidate)
+        .map(|bytes| mycelium_peer_protocol::sha256_hex(&bytes))
+        .map_err(ClientError::Io)?;
+    persist_last_known_good(destination)?;
+    stage_previous_binary(destination, &previous)?;
+    activation_journal(
+        "activating",
+        Some(&previous_digest),
+        Some(&candidate_digest),
+        None,
+    )?;
     let supervisor = active_supervisor();
     if let Some(supervisor) = supervisor {
         if let Some(pid) = supervisor.systemd_pid()? {
@@ -3952,16 +4160,18 @@ async fn activate_update(
         let _ = client.request(&Request::Shutdown).await;
         tokio::time::sleep(std::time::Duration::from_millis(250)).await;
     }
-    if previous.exists() {
-        std::fs::remove_file(&previous).map_err(ClientError::Io)?;
-    }
-    std::fs::rename(destination, &previous).map_err(ClientError::Io)?;
     if let Err(error) = std::fs::rename(&candidate, destination) {
-        let _ = std::fs::rename(&previous, destination);
+        let _ = std::fs::remove_file(&candidate);
         return Err(ClientError::Io(error));
     }
     start_daemon(supervisor, destination)?;
     if wait_for_daemon(supervisor).await.is_ok() {
+        let _ = activation_journal(
+            "active",
+            Some(&previous_digest),
+            Some(&candidate_digest),
+            None,
+        );
         return Ok(());
     }
 
@@ -3971,11 +4181,23 @@ async fn activate_update(
     let _ = std::fs::rename(destination, &failed);
     std::fs::rename(&previous, destination).map_err(ClientError::Io)?;
     start_daemon(supervisor, destination)?;
-    wait_for_daemon(supervisor).await.map_err(|_| {
-        ClientError::Protocol(
+    if wait_for_daemon(supervisor).await.is_err() {
+        let _ = activation_journal(
+            "rollback_failed",
+            Some(&previous_digest),
+            Some(&candidate_digest),
+            Some("candidate failed health check; rollback daemon also failed to start"),
+        );
+        return Err(ClientError::Protocol(
             "candidate failed health check; rollback daemon also failed to start".into(),
-        )
-    })?;
+        ));
+    }
+    let _ = activation_journal(
+        "rolled_back",
+        Some(&previous_digest),
+        Some(&candidate_digest),
+        Some("candidate failed health check and was rolled back"),
+    );
     Err(ClientError::Protocol(
         "candidate failed health check and was rolled back".into(),
     ))
@@ -6534,6 +6756,22 @@ mod external_subcommand_tests {
 
 #[cfg(test)]
 mod ssh_command_tests {
+    #[test]
+    fn activation_recovery_requires_known_digest() {
+        assert_eq!(
+            reconcile_activation_digest("candidate", Some("previous"), Some("candidate")),
+            "active"
+        );
+        assert_eq!(
+            reconcile_activation_digest("previous", Some("previous"), Some("candidate")),
+            "rolled_back"
+        );
+        assert_eq!(
+            reconcile_activation_digest("other", Some("previous"), Some("candidate")),
+            "unresolved"
+        );
+    }
+
     #[test]
     fn self_check_reports_compiled_transport_capability() {
         let value = super::self_check();

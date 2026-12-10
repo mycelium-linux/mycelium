@@ -16,12 +16,14 @@ pub async fn run(args: &[String]) -> Result<Vec<String>, String> {
     let mut json_output = false;
     let mut fix = false;
     let mut trust = false;
+    let mut binary_only = false;
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
             "--json" => json_output = true,
             "--fix" => fix = true,
             "--trust-cert" => trust = true,
+            "--binary-only" => binary_only = true,
             "--path" => {
                 index += 1;
                 home = expand_home(
@@ -35,6 +37,59 @@ pub async fn run(args: &[String]) -> Result<Vec<String>, String> {
     }
     if trust && !fix {
         return Err("--trust-cert requires --fix".into());
+    }
+    if binary_only && fix {
+        return Err("--binary-only cannot be combined with --fix".into());
+    }
+
+    // Binary-only readiness: a downloaded/installed artifact is executable and
+    // self-describing without claiming that enrollment, daemon, frontdoor, or
+    // ingress are configured. The full profile below remains fail-closed.
+    if binary_only {
+        let mut checks = Vec::new();
+        let executable =
+            std::env::current_exe().map_err(|error| format!("locate current binary: {error}"))?;
+        match Command::new(&executable).arg("_self-check").output() {
+            Ok(output) if output.status.success() => add(
+                &mut checks,
+                "binary",
+                "ok",
+                String::from_utf8_lossy(&output.stdout).trim().to_owned(),
+            ),
+            Ok(output) => add(
+                &mut checks,
+                "binary",
+                "fail",
+                format!(
+                    "_self-check exited {}: {}",
+                    output.status,
+                    String::from_utf8_lossy(&output.stderr).trim()
+                ),
+            ),
+            Err(error) => add(
+                &mut checks,
+                "binary",
+                "fail",
+                format!("cannot execute: {error}"),
+            ),
+        }
+        if home.is_dir() {
+            add(
+                &mut checks,
+                "state home",
+                "ok",
+                format!("{} exists", home.display()),
+            );
+        } else {
+            add(
+                &mut checks,
+                "state home",
+                "warn",
+                format!("{} is not present yet", home.display()),
+            );
+        }
+        signature_checks(&mut checks);
+        return finish(checks, json_output, serde_json::json!({}), Vec::new());
     }
 
     let mut checks = Vec::new();
@@ -173,6 +228,15 @@ pub async fn run(args: &[String]) -> Result<Vec<String>, String> {
     frontdoor_checks(&mut checks, &snapshot, &home);
     signature_checks(&mut checks);
 
+    finish(checks, json_output, snapshot, fix_lines)
+}
+
+fn finish(
+    checks: Vec<Value>,
+    json_output: bool,
+    snapshot: Value,
+    fix_lines: Vec<String>,
+) -> Result<Vec<String>, String> {
     let failed = checks
         .iter()
         .filter(|check| check["status"] == "fail")
@@ -211,8 +275,6 @@ pub async fn run(args: &[String]) -> Result<Vec<String>, String> {
         }
         lines
     };
-    // `main` prints `Ok` lines and exits zero. Doctor owns its exit status so
-    // scripts can gate on it, which is why the report is printed here.
     for line in &report {
         println!("{line}");
     }

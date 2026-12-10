@@ -23,12 +23,12 @@ same defaults, so a one-line join needs no other flags.
 
 ## Automatic updates
 
-A release install enables automatic updates on the channel the release was
-published on (read from `release-metadata.json`), so a member's host keeps
-moving to newer signed releases without anyone running the installer again. A
-source or `--bin-dir` build leaves them off: it has no release to update to,
-and the signed channel may be older than the build it replaced. `--enable-updates`
-and `--no-enable-updates` override either default.
+Automatic OTA is an explicit opt-in. A release install leaves the updater off
+unless you pass `--enable-updates` (or `MYCELIUM_ENABLE_UPDATES=yes`) and pin a
+release key with `--release-key`/`MYCELIUM_RELEASE_KEYS`. A source or
+`--bin-dir` build also leaves it off: it has no release to update to. Pinned
+keys, channel, and source are written before the updater service/timer is
+enabled; without a verified source the updater is not enabled.
 
 Updates verify before they download: a release carries signed manifests, and the
 installer records the base and the keys it is allowed to trust in
@@ -54,7 +54,7 @@ the DNS resolver, the frontdoor, and `geode` from one command.
 | User services | LaunchAgents | `systemd --user` units |
 | Root tunnel / DNS | LaunchDaemons | systemd system units |
 | DNS suffix routing | `/etc/resolver/<suffix>` | systemd-resolved 258+ delegate; older hosts use a root stub and rewrite `/etc/resolv.conf` after backing it up |
-| VFS mount | macFUSE | `/dev/fuse` |
+| VFS mount | FUSE-T (preferred, user-space) or macFUSE | `/dev/fuse` |
 | `fungOS.app` | Installed from an app bundle | macOS-only; skipped, while the Soil CLI/runtime still install |
 | `Mycelium.app` | Menu bar app; installed from `dist/macos` or `--menubar-app` | macOS-only; no menu bar surface on Linux |
 
@@ -75,6 +75,8 @@ if they must start before a login session exists.
 | Soil (default for a source build) | Builds the `soil` CLI, creates the fungOS data directories, installs `fungOS.app` on macOS when a bundle is supplied or present, and installs `soil-home`/`soil-store` as LaunchAgents or systemd user units when the runtime binaries are available. Off in a release install until the release carries these binaries. |
 | Geode (opt-in) | Installs the `geoded` broker and a user service with a private store under `~/.geode`. Re-run with `--geode` to upgrade it; omitting the flag leaves an existing service alone. |
 | Build offload (default) | Builds `fpl-bob`, writes the sccache client configuration, and records the optional sccache-dist scheduler and remote build hosts. |
+| Tray (macOS default) | Installs a per-user tray bundle and a session-scoped LaunchAgent (`LimitLoadToSessionType=Aqua`, no `KeepAlive`) with a stable or canary label, app path, log and `MYCELIUM_HOME`. It never starts a root daemon. |
+| Loam (default when available) | Installs the `loam` Spore runtime CLI from the release, `--loam-bin`, or an existing user install. No compiler is needed. |
 
 `home.myc` is the built-in Mycelium dashboard ([dashboard.md](dashboard.md)), not
 the retired soil-home launcher; the installer stops any old `dev.fungos.soil-home`
@@ -234,7 +236,11 @@ not write files, start services, or ask for sudo.
   paths). `mycelium dns resolver init` refuses to create a policy without it.
   The installer retires legacy `mycelium-dns-resolver` user agents before it
   applies the current resolver; the current root service/unit is persistent.
-- **VFS FUSE**: macFUSE on macOS, `/dev/fuse` on Linux. Without it the VFS
+- **VFS FUSE**: FUSE-T (preferred) or macFUSE on macOS, `/dev/fuse` on Linux.
+  `--fuse-backend auto` selects FUSE-T when it is already installed, otherwise
+  an already-installed macFUSE; `--fuse-backend fuse-t|macfuse|none` pins the
+  choice. The installer never installs or approves either backend, and it leaves
+  an already-mounted VFS mount point untouched. Without a backend the VFS
   binaries are installed but the mount service is skipped.
 - **Linux services**: a systemd host with a user session for the VFS, Soil, and
   user DNS units. A host without a user bus keeps the written units but cannot
@@ -280,16 +286,17 @@ mycelium-canary daemon status
 | State | `~/.mycelium` | `~/.mycelium-canary` |
 | Binaries | `~/.local/bin` | `~/.local/canary/bin`, plus `~/.local/bin/mycelium-canary` |
 | Service label | `dev.fpl.mycelium` | `dev.fpl.mycelium-canary` |
-| Installs | overlay, DNS, frontdoor, operator, geode | daemon and CLI only |
+| Installs | overlay, DNS, frontdoor, operator, geode, tray, Loam | daemon, CLI, isolated tray and Loam |
 
 The split is not cosmetic. The system-wide pieces are single-owner by nature:
 the DNS resolver owns `127.0.0.1:53` and `/etc/resolver/myc`, the ingress owns
 `127.0.0.1:443` and `:80`, and the tunnel needs root. A canary install leaves
 all of them to stable, so switching channels can never take the machine's name
 resolution or its ingress away from the install that people depend on. Canary
-is for iterating on the daemon, the CLI and the protocol; a canary frontdoor or
-tunnel is a follow-up that needs the service labels in the CLI itself to become
-channel-aware.
+is for iterating on the daemon, the CLI and the protocol. The canary tray uses its
+own `dev.fpl.mycelium-canary-menubar` LaunchAgent, `Mycelium Canary.app`, log and
+`MYCELIUM_HOME`; a canary frontdoor or tunnel is a follow-up that needs the
+service labels in the CLI itself to become channel-aware.
 
 Canary installs are updated by running the installer again. Automatic updates
 stay off for canary: the updater agent carries no `MYCELIUM_HOME`, so an enabled

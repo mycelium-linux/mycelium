@@ -11,30 +11,71 @@ use std::{
 };
 type Error = Box<dyn std::error::Error + Send + Sync>;
 
-/// Read dpkg's ownership database, including a symlink's resolved destination.
-/// Missing ownership is distinct from a broken/missing dpkg-query command.
-/// Native activation must call this before creating candidates or backups.
+/// Read the distro package owner, including a symlink's resolved destination.
+/// Debian/dpkg, Arch/pacman and RPM systems are queried by their native database;
+/// missing ownership is distinct from a broken package-manager query.
 pub fn package_owner(path: &Path) -> Result<Option<String>, Error> {
     if !cfg!(target_os = "linux") {
         return Ok(None);
     }
-    if !Path::new("/var/lib/dpkg/status").is_file() {
-        return Ok(None);
-    }
     let canonical = fs::canonicalize(path)?;
-    for candidate in [path, canonical.as_path()] {
-        let output = Command::new("dpkg-query")
-            .args(["-S", candidate.to_str().ok_or("non-UTF8 ownership path")?])
+    let candidates = [path, canonical.as_path()];
+    if Path::new("/var/lib/dpkg/status").is_file() {
+        for candidate in candidates {
+            let output = Command::new("dpkg-query")
+                .args(["-S", candidate.to_str().ok_or("non-UTF8 ownership path")?])
+                .env("LC_ALL", "C")
+                .output()?;
+            if output.status.code() == Some(1) {
+                continue;
+            }
+            if !output.status.success() {
+                return Err("dpkg-query ownership lookup failed".into());
+            }
+            return parse_owner(&String::from_utf8(output.stdout)?, candidate).map(Some);
+        }
+    }
+    for candidate in candidates {
+        let text = candidate.to_str().ok_or("non-UTF8 ownership path")?;
+        match Command::new("pacman")
+            .args(["-Qo", text])
             .env("LC_ALL", "C")
-            .output()?;
-        if output.status.code() == Some(1) {
-            continue;
+            .output()
+        {
+            Ok(output) if output.status.code() == Some(1) => {}
+            Ok(output) if output.status.success() => {
+                return parse_pacman_owner(&String::from_utf8(output.stdout)?).map(Some);
+            }
+            Ok(_) => return Err("pacman ownership lookup failed".into()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
         }
-        if !output.status.success() {
-            return Err("dpkg-query ownership lookup failed".into());
+        match Command::new("rpm")
+            .args(["-qf", text])
+            .env("LC_ALL", "C")
+            .output()
+        {
+            Ok(output) if output.status.code() == Some(1) => {}
+            Ok(output) if output.status.success() => {
+                return parse_rpm_owner(&String::from_utf8(output.stdout)?).map(Some);
+            }
+            Ok(_) => return Err("rpm ownership lookup failed".into()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
         }
-        let text = String::from_utf8(output.stdout)?;
-        return parse_owner(&text, candidate).map(Some);
+        match Command::new("apk")
+            .args(["info", "--who-owns", text])
+            .env("LC_ALL", "C")
+            .output()
+        {
+            Ok(output) if output.status.code() == Some(1) => {}
+            Ok(output) if output.status.success() => {
+                return parse_apk_owner(&String::from_utf8(output.stdout)?).map(Some);
+            }
+            Ok(_) => return Err("apk ownership lookup failed".into()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
     }
     Ok(None)
 }
@@ -56,10 +97,48 @@ fn parse_owner(output: &str, path: &Path) -> Result<String, Error> {
     Ok(owner.to_owned())
 }
 
-/// Fail before native writes to an executable managed by Debian.
+fn parse_pacman_owner(output: &str) -> Result<String, Error> {
+    let (_, tail) = output
+        .trim()
+        .split_once(" is owned by ")
+        .ok_or("invalid pacman ownership response")?;
+    let owner = tail.split_whitespace().next().unwrap_or_default();
+    if !identity(owner, false) {
+        return Err("unexpected pacman executable ownership".into());
+    }
+    Ok(owner.to_owned())
+}
+
+fn parse_apk_owner(output: &str) -> Result<String, Error> {
+    let text = output.trim();
+    let owner = if let Some((_, tail)) = text.split_once(" is owned by ") {
+        tail.split_whitespace().next().unwrap_or_default()
+    } else {
+        text.split_whitespace().next().unwrap_or_default()
+    };
+    if !identity(owner, true) || owner.contains('/') {
+        return Err("unexpected apk executable ownership".into());
+    }
+    Ok(owner.to_owned())
+}
+
+fn parse_rpm_owner(output: &str) -> Result<String, Error> {
+    let owner = output.trim();
+    let valid = !owner.is_empty()
+        && owner.len() <= 200
+        && owner
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b".+:~_-".contains(&byte));
+    if !valid || owner.lines().count() != 1 {
+        return Err("unexpected rpm executable ownership".into());
+    }
+    Ok(owner.to_owned())
+}
+
+/// Fail before native writes to an executable managed by the distro package manager.
 pub fn require_native_executable(path: &Path) -> Result<(), Error> {
     if let Some(owner) = package_owner(path)? {
-        return Err(format!("{} is owned by Debian package {owner}; use APT package updates, not native binary activation", path.display()).into());
+        return Err(format!("{} is owned by package manager package {owner}; use distro package updates, not native binary activation", path.display()).into());
     }
     Ok(())
 }
@@ -595,5 +674,22 @@ mod tests {
         plan.previous_sha256 = "a".repeat(64);
         plan.service.unit = "different.service".into();
         assert_ne!(before, digest(&plan).unwrap());
+    }
+    #[test]
+    fn parses_pacman_and_rpm_owners() {
+        assert_eq!(
+            parse_pacman_owner("usr/bin/foo is owned by foo 1.2.3-1\n").unwrap(),
+            "foo"
+        );
+        assert_eq!(
+            parse_rpm_owner("foo-1.2.3-1.x86_64\n").unwrap(),
+            "foo-1.2.3-1.x86_64"
+        );
+        assert!(parse_pacman_owner("not owned\n").is_err());
+        assert!(parse_rpm_owner("two\nlines\n").is_err());
+        assert_eq!(
+            parse_apk_owner("usr/bin/foo is owned by foo-1.2.3-r0\n").unwrap(),
+            "foo-1.2.3-r0"
+        );
     }
 }
