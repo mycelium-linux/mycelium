@@ -474,6 +474,14 @@ pub(crate) fn repair_peer_service(
     }
     let mut environment = std::fs::read_to_string(home.join("node.env"))
         .map_err(|error| format!("read node environment: {error}"))?;
+    if !environment
+        .lines()
+        .any(|line| line.starts_with("MYCELIUM_HOME="))
+    {
+        environment.push_str(&format!("MYCELIUM_HOME={}\n", home.display()));
+        std::fs::write(home.join("node.env"), &environment)
+            .map_err(|error| format!("add canonical home to node env: {error}"))?;
+    }
     if let Some(site) = site_override {
         validate_label("site", site).map_err(|error| error.to_string())?;
         environment = replace_environment_value(&environment, "MYCELIUM_SITE", site)?;
@@ -595,6 +603,12 @@ fn write_peer_service(
             return Err("--system-service requires root".into());
         }
         if openrc_available() {
+            if Path::new("/etc/init.d/fungos-mycelium").is_file() {
+                return Err(
+                    "legacy /etc/init.d/fungos-mycelium exists and owns the socket; retire or migrate it through the overlay owner before installing canonical mycelium OpenRC"
+                        .into(),
+                );
+            }
             let path = PathBuf::from("/etc/init.d/mycelium");
             std::fs::write(&path, openrc_unit(home).map_err(|error| error.to_string())?)
                 .map_err(|error| format!("write OpenRC service: {error}"))?;
