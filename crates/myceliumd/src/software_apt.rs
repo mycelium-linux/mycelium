@@ -63,6 +63,19 @@ pub fn package_owner(path: &Path) -> Result<Option<String>, Error> {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(error.into()),
         }
+        match Command::new("apk")
+            .args(["info", "--who-owns", text])
+            .env("LC_ALL", "C")
+            .output()
+        {
+            Ok(output) if output.status.code() == Some(1) => {}
+            Ok(output) if output.status.success() => {
+                return parse_apk_owner(&String::from_utf8(output.stdout)?).map(Some);
+            }
+            Ok(_) => return Err("apk ownership lookup failed".into()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
     }
     Ok(None)
 }
@@ -92,6 +105,19 @@ fn parse_pacman_owner(output: &str) -> Result<String, Error> {
     let owner = tail.split_whitespace().next().unwrap_or_default();
     if !identity(owner, false) {
         return Err("unexpected pacman executable ownership".into());
+    }
+    Ok(owner.to_owned())
+}
+
+fn parse_apk_owner(output: &str) -> Result<String, Error> {
+    let text = output.trim();
+    let owner = if let Some((_, tail)) = text.split_once(" is owned by ") {
+        tail.split_whitespace().next().unwrap_or_default()
+    } else {
+        text.split_whitespace().next().unwrap_or_default()
+    };
+    if !identity(owner, true) || owner.contains('/') {
+        return Err("unexpected apk executable ownership".into());
     }
     Ok(owner.to_owned())
 }
@@ -661,5 +687,9 @@ mod tests {
         );
         assert!(parse_pacman_owner("not owned\n").is_err());
         assert!(parse_rpm_owner("two\nlines\n").is_err());
+        assert_eq!(
+            parse_apk_owner("usr/bin/foo is owned by foo-1.2.3-r0\n").unwrap(),
+            "foo-1.2.3-r0"
+        );
     }
 }
