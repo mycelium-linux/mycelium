@@ -10,7 +10,9 @@
 //! the only component allowed to talk to Cloudflare/OpenTofu/Palisade, and a
 //! Spore names only opaque `soil:creds` references.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
@@ -242,6 +244,8 @@ pub enum ProviderError {
     Invalid(String),
     #[error("provider failure: {0}")]
     Provider(String),
+    #[error("unsupported provider operation: {0}")]
+    Unsupported(String),
 }
 
 pub type ProviderResult<T> = Result<T, ProviderError>;
@@ -505,14 +509,8 @@ impl ProviderPlanner {
                 });
                 continue;
             }
+            let mut diff = attribute_diff(&current.spec.attributes, &spec.attributes);
             if current.spec.identity.kind == ProviderResourceKind::PalisadeRoute {
-                let observed_generation = current
-                    .spec
-                    .attributes
-                    .get("generation")
-                    .and_then(|value| value.parse().ok())
-                    .or(Some(current.generation));
-                validate_palisade_route(spec, observed_generation)?;
                 if let (Some(before), Some(after)) = (
                     current.spec.attributes.get("auth"),
                     spec.attributes.get("auth"),
@@ -523,8 +521,16 @@ impl ProviderPlanner {
                         ));
                     }
                 }
+                if !diff.is_empty() {
+                    let observed_generation = current
+                        .spec
+                        .attributes
+                        .get("generation")
+                        .and_then(|value| value.parse().ok())
+                        .or(Some(current.generation));
+                    validate_palisade_route(spec, observed_generation)?;
+                }
             }
-            let mut diff = attribute_diff(&current.spec.attributes, &spec.attributes);
             if current.spec.secret_refs != spec.secret_refs {
                 diff.push(field_change(
                     "secret_refs",
@@ -1046,6 +1052,523 @@ impl ProviderAdapter for MockProvider {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HttpRequest {
+    pub method: String,
+    pub url: String,
+    pub headers: BTreeMap<String, String>,
+    pub body: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HttpResponse {
+    pub status: u16,
+    pub body: String,
+}
+
+pub trait HttpTransport {
+    fn send(&mut self, request: &HttpRequest) -> ProviderResult<HttpResponse>;
+}
+
+fn http_error(response: &HttpResponse, operation: &str) -> ProviderError {
+    ProviderError::Provider(format!(
+        "{operation} returned HTTP {}: {}",
+        response.status,
+        response.body.chars().take(240).collect::<String>()
+    ))
+}
+
+fn auth_headers(token: &str) -> BTreeMap<String, String> {
+    BTreeMap::from([
+        ("authorization".into(), format!("Bearer {token}")),
+        ("accept".into(), "application/json".into()),
+    ])
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct PalisadeState {
+    #[serde(default)]
+    sources: BTreeMap<String, PalisadeAccepted>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct PalisadeAccepted {
+    generation: u64,
+    #[serde(default)]
+    digest: String,
+    routes: PalisadeRouteSet,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PalisadeRouteSet {
+    source: String,
+    source_name: String,
+    route_host: String,
+    generation: u64,
+    #[serde(default)]
+    routes: Vec<PalisadeRoute>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PalisadeRoute {
+    source_name: String,
+    route_host: String,
+    #[serde(default)]
+    vm: String,
+    #[serde(default)]
+    service_id: String,
+    #[serde(default)]
+    service_name: String,
+    domain: String,
+    path: String,
+    addr: String,
+    #[serde(default)]
+    use_tls: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tls_domain_override: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    readiness: Option<PalisadeReadiness>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PalisadeReadiness {
+    path: String,
+    expected_status: u16,
+}
+
+pub struct PalisadeRouteReceiverAdapter<T: HttpTransport> {
+    transport: T,
+    endpoint: String,
+    token: String,
+    state_path: PathBuf,
+    account: String,
+    project: String,
+    source: String,
+    source_name: String,
+    route_host: String,
+    locked: bool,
+}
+
+impl<T: HttpTransport> PalisadeRouteReceiverAdapter<T> {
+    pub fn new(
+        transport: T,
+        endpoint: impl Into<String>,
+        token: impl Into<String>,
+        state_path: impl Into<PathBuf>,
+        account: impl Into<String>,
+        project: impl Into<String>,
+        source_name: impl Into<String>,
+    ) -> Self {
+        let source_name = source_name.into();
+        Self {
+            transport,
+            endpoint: endpoint.into().trim_end_matches('/').into(),
+            token: token.into(),
+            state_path: state_path.into(),
+            account: account.into(),
+            project: project.into(),
+            source: source_name.clone(),
+            source_name,
+            route_host: "native".into(),
+            locked: false,
+        }
+    }
+
+    fn read_state(&self) -> ProviderResult<PalisadeState> {
+        match std::fs::read(&self.state_path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|error| {
+                ProviderError::Provider(format!("invalid Palisade state: {error}"))
+            }),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(PalisadeState {
+                sources: BTreeMap::new(),
+            }),
+            Err(error) => Err(ProviderError::Provider(format!(
+                "read Palisade state {}: {error}",
+                self.state_path.display()
+            ))),
+        }
+    }
+
+    fn accepted(&self) -> ProviderResult<Option<PalisadeAccepted>> {
+        Ok(self.read_state()?.sources.get(&self.source_name).cloned())
+    }
+
+    fn route_to_spec(&self, route: &PalisadeRoute) -> ProviderResourceSpec {
+        let name = format!("{}{}", route.domain, route.path);
+        let mut attributes = BTreeMap::from([
+            ("domain".into(), route.domain.clone()),
+            ("path".into(), route.path.clone()),
+            ("upstream".into(), route.addr.clone()),
+            ("auth".into(), "none".into()),
+            ("drain".into(), "in-flight".into()),
+        ]);
+        if route.route_host != self.route_host {
+            attributes.insert("route_host".into(), route.route_host.clone());
+        }
+        if let Some(readiness) = &route.readiness {
+            attributes.insert("readiness_path".into(), readiness.path.clone());
+            attributes.insert(
+                "readiness_expect".into(),
+                readiness.expected_status.to_string(),
+            );
+        }
+        ProviderResourceSpec {
+            id: Some(format!("palisade:{}:{name}", self.source_name)),
+            identity: ProviderResourceId {
+                kind: ProviderResourceKind::PalisadeRoute,
+                zone: None,
+                name,
+            },
+            owner: self.project.clone(),
+            native_id: Some(route.domain.clone()),
+            adopt: true,
+            attributes,
+            secret_refs: BTreeMap::new(),
+            site: None,
+        }
+    }
+
+    fn apply_route_set(
+        &mut self,
+        operation: &ProviderOperation,
+    ) -> ProviderResult<ObservedResource> {
+        let current = self.accepted()?.unwrap_or(PalisadeAccepted {
+            generation: 0,
+            digest: String::new(),
+            routes: PalisadeRouteSet {
+                source: self.source.clone(),
+                source_name: self.source_name.clone(),
+                route_host: self.route_host.clone(),
+                generation: 0,
+                routes: Vec::new(),
+            },
+        });
+        let target = operation
+            .after
+            .as_ref()
+            .or(operation.before.as_ref())
+            .ok_or_else(|| ProviderError::Invalid("Palisade operation needs a route".into()))?;
+        let target_domain = require_attribute(target, "domain")?;
+        let target_path = require_attribute(target, "path")?;
+        let mut routes = current.routes.routes.clone();
+        routes.retain(|route| !(route.domain == target_domain && route.path == target_path));
+        if operation.action != ProviderAction::Delete {
+            let after = operation
+                .after
+                .as_ref()
+                .ok_or_else(|| ProviderError::Invalid("Palisade mutation needs after".into()))?;
+            routes.push(self.route_from_spec(after)?);
+        }
+        let generation = operation
+            .after
+            .as_ref()
+            .or(operation.before.as_ref())
+            .and_then(|spec| spec.attributes.get("generation"))
+            .and_then(|value| value.parse::<u64>().ok())
+            .unwrap_or(current.generation + 1);
+        if generation <= current.generation {
+            return Err(ProviderError::Stale(format!(
+                "Palisade generation {generation} is not newer than {}",
+                current.generation
+            )));
+        }
+        let set = PalisadeRouteSet {
+            source: self.source.clone(),
+            source_name: self.source_name.clone(),
+            route_host: self.route_host.clone(),
+            generation,
+            routes,
+        };
+        let body = serde_json::to_string(&set)
+            .map_err(|error| ProviderError::Provider(format!("serialize RouteSet: {error}")))?;
+        let request = HttpRequest {
+            method: "POST".into(),
+            url: format!("{}/deploy/routes", self.endpoint),
+            headers: BTreeMap::from([
+                ("authorization".into(), format!("Bearer {}", self.token)),
+                ("content-type".into(), "application/json".into()),
+            ]),
+            body: Some(body),
+        };
+        let response = self.transport.send(&request)?;
+        if response.status != 200 {
+            return Err(http_error(&response, "Palisade route publication"));
+        }
+        self.observe()?
+            .resources
+            .into_values()
+            .find(|resource| resource.spec.identity.name == format!("{target_domain}{target_path}"))
+            .ok_or_else(|| {
+                ProviderError::Provider(
+                    "Palisade accepted response but route is not in readback".into(),
+                )
+            })
+    }
+
+    fn route_from_spec(&self, spec: &ProviderResourceSpec) -> ProviderResult<PalisadeRoute> {
+        let readiness = match (
+            spec.attributes.get("readiness_path"),
+            spec.attributes.get("readiness_expect"),
+        ) {
+            (Some(path), Some(expected)) => Some(PalisadeReadiness {
+                path: path.clone(),
+                expected_status: expected.parse().map_err(|_| {
+                    ProviderError::Invalid("readiness_expect must be a status code".into())
+                })?,
+            }),
+            _ => None,
+        };
+        Ok(PalisadeRoute {
+            source_name: self.source_name.clone(),
+            route_host: spec
+                .attributes
+                .get("route_host")
+                .cloned()
+                .unwrap_or_else(|| self.route_host.clone()),
+            vm: "native".into(),
+            service_id: "native".into(),
+            service_name: "http".into(),
+            domain: require_attribute(spec, "domain")?.into(),
+            path: require_attribute(spec, "path")?.into(),
+            addr: require_attribute(spec, "upstream")?.into(),
+            use_tls: spec.attributes.get("use_tls").map(String::as_str) == Some("true"),
+            tls_domain_override: spec.attributes.get("tls_domain_override").cloned(),
+            readiness,
+        })
+    }
+}
+
+impl<T: HttpTransport> ProviderAdapter for PalisadeRouteReceiverAdapter<T> {
+    fn account(&self) -> &str {
+        &self.account
+    }
+
+    fn observe(&self) -> ProviderResult<ObservedState> {
+        let accepted = self.accepted()?;
+        let mut resources = BTreeMap::new();
+        if let Some(accepted) = accepted {
+            for route in &accepted.routes.routes {
+                let mut spec = self.route_to_spec(route);
+                spec.attributes
+                    .insert("generation".into(), accepted.generation.to_string());
+                let resource = ObservedResource {
+                    resource_id: format!(
+                        "palisade:{}:{}{}",
+                        self.source_name, route.domain, route.path
+                    ),
+                    spec,
+                    managed_by: Some(self.project.clone()),
+                    generation: accepted.generation,
+                };
+                resources.insert(resource.resource_id.clone(), resource);
+            }
+        }
+        Ok(ObservedState {
+            revision: resources
+                .values()
+                .map(|resource| resource.generation)
+                .max()
+                .unwrap_or(0),
+            provider_account: self.account.clone(),
+            resources,
+        })
+    }
+
+    fn apply(&mut self, operation: &ProviderOperation) -> ProviderResult<ObservedResource> {
+        if !self.locked {
+            return Err(ProviderError::LockHeld);
+        }
+        if operation
+            .after
+            .as_ref()
+            .or(operation.before.as_ref())
+            .is_none_or(|spec| spec.identity.kind != ProviderResourceKind::PalisadeRoute)
+        {
+            return Err(ProviderError::Unsupported(
+                "Palisade adapter only applies palisade-route resources".into(),
+            ));
+        }
+        self.apply_route_set(operation)
+    }
+
+    fn lock(&mut self) -> ProviderResult<()> {
+        if self.locked {
+            return Err(ProviderError::LockHeld);
+        }
+        self.locked = true;
+        Ok(())
+    }
+
+    fn unlock(&mut self) {
+        self.locked = false;
+    }
+}
+
+pub struct CloudflareReadOnlyAdapter<T: HttpTransport> {
+    transport: RefCell<T>,
+    endpoint: String,
+    token: String,
+    account: String,
+    zones: Vec<String>,
+}
+
+impl<T: HttpTransport> CloudflareReadOnlyAdapter<T> {
+    pub fn new(
+        transport: T,
+        endpoint: impl Into<String>,
+        token: impl Into<String>,
+        account: impl Into<String>,
+        zones: Vec<String>,
+    ) -> Self {
+        Self {
+            transport: RefCell::new(transport),
+            endpoint: endpoint.into().trim_end_matches('/').into(),
+            token: token.into(),
+            account: account.into(),
+            zones,
+        }
+    }
+
+    fn get(&self, url: String, operation: &str) -> ProviderResult<serde_json::Value> {
+        let response = self.transport.borrow_mut().send(&HttpRequest {
+            method: "GET".into(),
+            url,
+            headers: auth_headers(&self.token),
+            body: None,
+        })?;
+        if response.status != 200 {
+            return Err(http_error(&response, operation));
+        }
+        serde_json::from_str(&response.body)
+            .map_err(|error| ProviderError::Provider(format!("{operation} invalid JSON: {error}")))
+    }
+}
+
+impl<T: HttpTransport> ProviderAdapter for CloudflareReadOnlyAdapter<T> {
+    fn account(&self) -> &str {
+        &self.account
+    }
+
+    fn observe(&self) -> ProviderResult<ObservedState> {
+        self.observe_inner()
+    }
+
+    fn apply(&mut self, _operation: &ProviderOperation) -> ProviderResult<ObservedResource> {
+        Err(ProviderError::Unsupported(
+            "Cloudflare read-only adapter cannot apply".into(),
+        ))
+    }
+
+    fn lock(&mut self) -> ProviderResult<()> {
+        Ok(())
+    }
+
+    fn unlock(&mut self) {}
+}
+
+impl<T: HttpTransport> CloudflareReadOnlyAdapter<T> {
+    pub fn observe_inner(&self) -> ProviderResult<ObservedState> {
+        let mut resources = BTreeMap::new();
+        for zone in self.zones.clone() {
+            let zones = self.get(
+                format!("{}/zones?name={}", self.endpoint, percent_encode(&zone)),
+                "Cloudflare zone lookup",
+            )?;
+            let zone_id = zones["result"]
+                .as_array()
+                .and_then(|items| items.first())
+                .and_then(|item| item["id"].as_str())
+                .ok_or_else(|| ProviderError::Provider(format!("zone {zone} not visible")))?;
+            let records = self.get(
+                format!("{}/zones/{zone_id}/dns_records?per_page=100", self.endpoint),
+                "Cloudflare DNS read",
+            )?;
+            let Some(items) = records["result"].as_array() else {
+                return Err(ProviderError::Provider(
+                    "Cloudflare DNS response has no result array".into(),
+                ));
+            };
+            for record in items {
+                let id = record["id"].as_str().unwrap_or_default();
+                let name = record["name"].as_str().unwrap_or_default();
+                if id.is_empty() || name.is_empty() {
+                    continue;
+                }
+                let record_type = record["type"].as_str().unwrap_or_default();
+                let mut attributes = BTreeMap::from([
+                    ("type".into(), record_type.into()),
+                    (
+                        "content".into(),
+                        record["content"].as_str().unwrap_or_default().into(),
+                    ),
+                    (
+                        "proxied".into(),
+                        record["proxied"].as_bool().unwrap_or(false).to_string(),
+                    ),
+                    (
+                        "ttl".into(),
+                        record["ttl"].as_u64().unwrap_or(1).to_string(),
+                    ),
+                ]);
+                if let Some(priority) = record["priority"].as_u64() {
+                    attributes.insert("priority".into(), priority.to_string());
+                }
+                let spec = ProviderResourceSpec {
+                    id: Some(id.into()),
+                    identity: ProviderResourceId {
+                        kind: ProviderResourceKind::CloudflareDns,
+                        zone: Some(zone.clone()),
+                        name: name.into(),
+                    },
+                    owner: self.account.clone(),
+                    native_id: Some(id.into()),
+                    adopt: true,
+                    attributes,
+                    secret_refs: BTreeMap::new(),
+                    site: None,
+                };
+                resources.insert(
+                    id.into(),
+                    ObservedResource {
+                        resource_id: id.into(),
+                        spec,
+                        managed_by: None,
+                        generation: record["modified_on"]
+                            .as_str()
+                            .map(stable_generation)
+                            .unwrap_or(1),
+                    },
+                );
+            }
+        }
+        Ok(ObservedState {
+            revision: resources.len() as u64,
+            provider_account: self.account.clone(),
+            resources,
+        })
+    }
+}
+
+fn stable_generation(value: &str) -> u64 {
+    let hash = canonical_digest(&value);
+    u64::from_str_radix(&hash[..16], 16).unwrap_or(1)
+}
+
+fn percent_encode(value: &str) -> String {
+    value
+        .bytes()
+        .flat_map(|byte| match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                vec![byte as char]
+            }
+            _ => format!("%{byte:02X}").chars().collect(),
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1132,7 +1655,7 @@ mod tests {
             identity: ProviderResourceId {
                 kind: ProviderResourceKind::PalisadeRoute,
                 zone: None,
-                name: "app".into(),
+                name: format!("app.example{path}"),
             },
             owner: "sites".into(),
             native_id: None,
@@ -1329,8 +1852,12 @@ mod tests {
         let result =
             ProviderApplier::apply(&plan, &approval(&plan, &auth()), &auth(), &mut provider)
                 .unwrap();
+        let mut stale_spec = route("2", "/");
+        stale_spec
+            .attributes
+            .insert("readiness_expect".into(), "205".into());
         let stale = planner
-            .plan(&[route("2", "/")], &result.readback, &auth())
+            .plan(&[stale_spec], &result.readback, &auth())
             .unwrap_err();
         assert!(matches!(stale, ProviderError::Stale(_)));
         let bad = route("3", "/");
@@ -1464,6 +1991,251 @@ mod tests {
                 .plan(&[spec], &ObservedState::empty(ACCOUNT), &auth())
                 .unwrap_err(),
             ProviderError::Invalid(_)
+        ));
+    }
+
+    #[derive(Default)]
+    struct MockHttp {
+        responses: std::collections::VecDeque<HttpResponse>,
+        requests: Vec<HttpRequest>,
+    }
+
+    impl MockHttp {
+        fn with(responses: Vec<HttpResponse>) -> Self {
+            Self {
+                responses: responses.into(),
+                requests: Vec::new(),
+            }
+        }
+    }
+
+    impl HttpTransport for MockHttp {
+        fn send(&mut self, request: &HttpRequest) -> ProviderResult<HttpResponse> {
+            self.requests.push(request.clone());
+            self.responses
+                .pop_front()
+                .ok_or_else(|| ProviderError::Provider("mock transport has no response".into()))
+        }
+    }
+
+    struct LocalHttp;
+
+    impl HttpTransport for LocalHttp {
+        fn send(&mut self, request: &HttpRequest) -> ProviderResult<HttpResponse> {
+            use std::io::{Read, Write};
+            use std::net::TcpStream;
+            let rest = request
+                .url
+                .strip_prefix("http://")
+                .ok_or_else(|| ProviderError::Provider("fixture transport requires http".into()))?;
+            let (authority, path) = match rest.split_once('/') {
+                Some((authority, path)) => (authority, format!("/{path}")),
+                None => (rest, "/".into()),
+            };
+            let mut stream = TcpStream::connect(authority)
+                .map_err(|error| ProviderError::Provider(format!("fixture connect: {error}")))?;
+            let body = request.body.clone().unwrap_or_default();
+            let mut payload = format!(
+                "{} {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n",
+                request.method, path, authority
+            );
+            for (key, value) in &request.headers {
+                payload.push_str(&format!("{key}: {value}\r\n"));
+            }
+            if request.body.is_some() {
+                payload.push_str(&format!("content-length: {}\r\n", body.len()));
+            }
+            payload.push_str("\r\n");
+            payload.push_str(&body);
+            stream
+                .write_all(payload.as_bytes())
+                .map_err(|error| ProviderError::Provider(format!("fixture write: {error}")))?;
+            let mut bytes = Vec::new();
+            stream
+                .read_to_end(&mut bytes)
+                .map_err(|error| ProviderError::Provider(format!("fixture read: {error}")))?;
+            let text = String::from_utf8_lossy(&bytes).to_string();
+            let (head, body) = text
+                .split_once("\r\n\r\n")
+                .ok_or_else(|| ProviderError::Provider("fixture response missing body".into()))?;
+            let status = head
+                .lines()
+                .next()
+                .and_then(|line| line.split_whitespace().nth(1))
+                .and_then(|value| value.parse().ok())
+                .ok_or_else(|| ProviderError::Provider("fixture response missing status".into()))?;
+            Ok(HttpResponse {
+                status,
+                body: body.into(),
+            })
+        }
+    }
+
+    fn fixture_state_path(label: &str) -> std::path::PathBuf {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "mycelium-provider-{label}-{}-{stamp}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join("routes.json")
+    }
+
+    fn spawn_palisade_fixture(
+        state_path: std::path::PathBuf,
+    ) -> (String, std::thread::JoinHandle<()>) {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            let Ok((mut stream, _)) = listener.accept() else {
+                return;
+            };
+            let mut buf = Vec::new();
+            let mut chunk = [0_u8; 4096];
+            let mut header_end = 0;
+            let mut content_length = 0;
+            loop {
+                let read = stream.read(&mut chunk).unwrap_or(0);
+                if read == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&chunk[..read]);
+                if header_end == 0 {
+                    if let Some(position) = buf.windows(4).position(|window| window == b"\r\n\r\n")
+                    {
+                        header_end = position + 4;
+                        let head = String::from_utf8_lossy(&buf[..position]);
+                        for line in head.lines() {
+                            if let Some((key, value)) = line.split_once(':') {
+                                if key.eq_ignore_ascii_case("content-length") {
+                                    content_length = value.trim().parse().unwrap_or(0);
+                                }
+                            }
+                        }
+                    }
+                }
+                if header_end > 0 && buf.len() >= header_end + content_length {
+                    break;
+                }
+            }
+            let body_start = header_end;
+            let body_end = body_start + content_length;
+            if body_end > buf.len() {
+                return;
+            }
+            let route_set: PalisadeRouteSet =
+                serde_json::from_slice(&buf[body_start..body_end]).unwrap();
+            let state = PalisadeState {
+                sources: BTreeMap::from([(
+                    "native".into(),
+                    PalisadeAccepted {
+                        generation: route_set.generation,
+                        digest: "fixture".into(),
+                        routes: route_set.clone(),
+                    },
+                )]),
+            };
+            std::fs::write(&state_path, serde_json::to_vec(&state).unwrap()).unwrap();
+            let response_body = format!(
+                "{{\"sourceName\":\"native\",\"generation\":{},\"applied\":true}}",
+                route_set.generation
+            );
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                response_body.len(),
+                response_body
+            );
+            let _ = stream.write_all(response.as_bytes());
+        });
+        (format!("http://{address}"), handle)
+    }
+
+    #[test]
+    fn palisade_fixture_observe_plan_apply_noop_readback() {
+        let state_path = fixture_state_path("palisade");
+        let (endpoint, handle) = spawn_palisade_fixture(state_path.clone());
+        let mut adapter = PalisadeRouteReceiverAdapter::new(
+            LocalHttp,
+            endpoint,
+            "fixture-token",
+            state_path,
+            "palisade:fixture",
+            "sites",
+            "native",
+        );
+        let planner = ProviderPlanner::new("palisade:fixture", ProviderRisk::Strict);
+        let auth = auth();
+        let observed = adapter.observe().unwrap();
+        assert!(observed.resources.is_empty());
+        let plan = planner.plan(&[route("1", "/")], &observed, &auth).unwrap();
+        let result =
+            ProviderApplier::apply(&plan, &approval(&plan, &auth), &auth, &mut adapter).unwrap();
+        assert_eq!(result.status, "applied");
+        handle.join().unwrap();
+        let readback = adapter.observe().unwrap();
+        assert_eq!(readback.resources.len(), 1);
+        assert_eq!(readback.revision, 1);
+        let noop = planner.plan(&[route("1", "/")], &readback, &auth).unwrap();
+        assert!(noop.operations.is_empty());
+    }
+
+    #[test]
+    fn cloudflare_read_only_observe_and_scope_failure() {
+        let zone = serde_json::json!({
+            "success": true,
+            "result": [{"id": "zone-1", "name": "example.com"}]
+        });
+        let records = serde_json::json!({
+            "success": true,
+            "result": [{
+                "id": "rec-1",
+                "name": "app.example.com",
+                "type": "CNAME",
+                "content": "sites.fpl.dev",
+                "proxied": true,
+                "ttl": 1,
+                "modified_on": "2026-12-11T00:00:00Z"
+            }]
+        });
+        let transport = MockHttp::with(vec![
+            HttpResponse {
+                status: 200,
+                body: zone.to_string(),
+            },
+            HttpResponse {
+                status: 200,
+                body: records.to_string(),
+            },
+        ]);
+        let adapter = CloudflareReadOnlyAdapter::new(
+            transport,
+            "https://api.cloudflare.test/client/v4",
+            "test-token",
+            "cloudflare:acct-1",
+            vec!["example.com".into()],
+        );
+        let observed = adapter.observe().unwrap();
+        let resource = observed.resources.get("rec-1").unwrap();
+        assert_eq!(resource.spec.attributes["content"], "sites.fpl.dev");
+        assert_eq!(resource.spec.attributes["proxied"], "true");
+        let denied = CloudflareReadOnlyAdapter::new(
+            MockHttp::with(vec![HttpResponse {
+                status: 403,
+                body: "{\"success\":false,\"errors\":[{\"message\":\"scope\"}]}".into(),
+            }]),
+            "https://api.cloudflare.test/client/v4",
+            "test-token",
+            "cloudflare:acct-1",
+            vec!["example.com".into()],
+        );
+        assert!(matches!(
+            denied.observe().unwrap_err(),
+            ProviderError::Provider(_)
         ));
     }
 }

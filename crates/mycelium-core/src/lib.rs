@@ -65,12 +65,13 @@ pub use primitives::{
     host_target, optional_str, parse_cidr, required_str, stable_slug, HostTarget,
 };
 pub use provider::{
-    classify_provider_risk, palisade_effects, FieldChange, MockProvider, ObservedResource,
-    ObservedState, PalisadeRouteEffect, ProviderAction, ProviderAdapter, ProviderApplyResult,
-    ProviderApproval, ProviderAuthorization, ProviderError, ProviderJournalEntry,
-    ProviderOperation, ProviderPlan, ProviderPlanner, ProviderResourceId, ProviderResourceKind,
-    ProviderResourceSpec, ProviderResult, ProviderRisk, ProviderRollbackResult,
-    PROVIDER_PLAN_SCHEMA_VERSION,
+    classify_provider_risk, palisade_effects, CloudflareReadOnlyAdapter, FieldChange, HttpRequest,
+    HttpResponse, HttpTransport, MockProvider, ObservedResource, ObservedState,
+    PalisadeRouteEffect, PalisadeRouteReceiverAdapter, ProviderAction, ProviderAdapter,
+    ProviderApplier, ProviderApplyResult, ProviderApproval, ProviderAuthorization, ProviderError,
+    ProviderJournalEntry, ProviderOperation, ProviderPlan, ProviderPlanner, ProviderResourceId,
+    ProviderResourceKind, ProviderResourceSpec, ProviderResult, ProviderRisk,
+    ProviderRollbackResult, PROVIDER_PLAN_SCHEMA_VERSION,
 };
 pub use reconcile::{
     canonical_digest, verification_matches, ActionPlan, ActionReceipt, ActionRisk, ExecutionMode,
