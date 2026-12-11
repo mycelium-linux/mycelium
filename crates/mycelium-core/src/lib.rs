@@ -25,6 +25,7 @@ pub mod inspection;
 pub mod inventory;
 pub mod naming;
 pub mod primitives;
+pub mod provider;
 pub mod reconcile;
 pub mod spec;
 pub mod topology;
@@ -62,6 +63,15 @@ pub use inventory::{result_from_outcome, CapabilityInfo, Device, Inventory, Invo
 pub use naming::{fleet_name, is_myc_name, sanitize_label};
 pub use primitives::{
     host_target, optional_str, parse_cidr, required_str, stable_slug, HostTarget,
+};
+pub use provider::{
+    classify_provider_risk, palisade_effects, CloudflareReadOnlyAdapter, FieldChange, HttpRequest,
+    HttpResponse, HttpTransport, MockProvider, ObservedResource, ObservedState,
+    PalisadeRouteEffect, PalisadeRouteReceiverAdapter, ProviderAction, ProviderAdapter,
+    ProviderApplier, ProviderApplyResult, ProviderApproval, ProviderAuthorization, ProviderError,
+    ProviderJournalEntry, ProviderOperation, ProviderPlan, ProviderPlanner, ProviderResourceId,
+    ProviderResourceKind, ProviderResourceSpec, ProviderResult, ProviderRisk,
+    ProviderRollbackResult, PROVIDER_PLAN_SCHEMA_VERSION,
 };
 pub use reconcile::{
     canonical_digest, verification_matches, ActionPlan, ActionReceipt, ActionRisk, ExecutionMode,

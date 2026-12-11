@@ -26,6 +26,7 @@ mod packaged;
 mod pair;
 #[cfg(feature = "iroh-sync")]
 mod pair_iroh;
+mod provider;
 mod pulse;
 mod release_source;
 mod setup;
@@ -75,6 +76,7 @@ fn main() {
         }
         Some("_self-check") => Ok(vec![self_check()]),
         Some("completions") => completions::command(&args[1..], USAGE),
+        Some("provider") => provider::command(&args[1..]),
         Some("ca") => ca::command(&args[1..]),
         Some("pulse") => rt_block(pulse::command(&args[1..])),
         Some(other) => rt_block(run(other, &args[1..])),
@@ -148,6 +150,9 @@ usage:
   mycelium managed list|show ID|plan ID [--catalog DIR] [--json]
   mycelium managed apply ID [--catalog DIR] [--allow-root] --write
   mycelium managed uninstall ID [--catalog DIR] [--allow-root] --write
+  mycelium provider observe|plan|apply --adapter palisade|cloudflare --endpoint URL --credential-ref REF --account ID [--json]
+  mycelium provider plan --desired FILE --auth FILE [--risk strict|fluid]
+  mycelium provider apply --plan FILE --approval FILE --auth FILE --write
   mycelium pulse list [--json]
   mycelium pulse add --schedule CRON --command CMD [--id ID] [--disabled]
                         [--timeout SECS] --write
