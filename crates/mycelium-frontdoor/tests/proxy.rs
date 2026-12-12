@@ -555,6 +555,94 @@ esac
 }
 
 #[tokio::test]
+async fn storage_metrics_are_served_on_the_existing_frontdoor_endpoint(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = temp_path("storage-metrics").with_extension("d");
+    fs::create_dir_all(&dir)?;
+    let expires_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_secs()
+        + 3600;
+    let catalog = json!({
+        "schema_version": 1,
+        "observations": [{
+            "schema_version": 1,
+            "service_id": "service/local/application/storage-nas",
+            "observed_at": 0,
+            "expires_at": expires_at,
+            "provenance": {"provider": "mycelium-application-owner-lease", "observer": "local"},
+            "confidence": "strong",
+            "value": {
+                "kind": "storage",
+                "names": ["storage"],
+                "endpoints": ["http://127.0.0.1:7200"],
+                "attributes": {
+                    "node_id": "local",
+                    "capabilities": "soil:metrics",
+                    "metrics": "prometheus",
+                    "storage_kind": "nas",
+                    "storage_site": "studio",
+                    "storage_failure_domain": "rack-a",
+                    "storage_total_bytes": "1000",
+                    "storage_free_bytes": "600",
+                    "storage_reserved_bytes": "100",
+                    "storage_health": "healthy",
+                    "storage_mounted_identity": "fs:nas-a",
+                    "storage_pin_eligible": "true"
+                }
+            }
+        }]
+    });
+    let catalog_path = dir.join("catalog.json");
+    fs::write(&catalog_path, serde_json::to_vec_pretty(&catalog)?)?;
+    let fake = dir.join("mycelium");
+    fs::write(
+        &fake,
+        r#"#!/bin/sh
+dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+case "$1" in
+  node) printf '%s\n' '{"node":{"hello":{"node_id":"local"}}}' ;;
+  services) cat "$dir/catalog.json" ;;
+  *) exit 2 ;;
+esac
+"#,
+    )?;
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o755))?;
+    let route_path = dir.join("routes.json");
+    fs::write(
+        &route_path,
+        format!(
+            r#"{{"mycelium_bin":"{}","service_refresh_secs":5,"routes":[{{"name":"fallback","hosts":["fallback.myc"],"upstream":"http://127.0.0.1:9"}}]}}"#,
+            fake.display()
+        ),
+    )?;
+
+    let (addr, frontdoor) = start_frontdoor(route_path, None).await?;
+    let client = Client::new();
+    assert!(wait_health(&addr, &client).await);
+    let response = client
+        .get(format!(
+            "http://127.0.0.1:{}/.mycelium/metrics",
+            addr.port()
+        ))
+        .send()
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = response.text().await?;
+    assert!(body.contains("mycelium_storage_capability_info{"), "{body}");
+    assert!(body.contains("kind=\"nas\""), "{body}");
+    assert!(body.contains("mycelium_storage_headroom_bytes{"), "{body}");
+    assert!(body.contains("} 500\n"), "{body}");
+    assert!(body.contains("mycelium_storage_pin_eligible{"), "{body}");
+
+    frontdoor.abort();
+    let _ = fs::remove_dir_all(dir);
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_client_cert_route_fails_closed_without_a_verified_identity(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let upstream = TcpListener::bind("127.0.0.1:0").await?;

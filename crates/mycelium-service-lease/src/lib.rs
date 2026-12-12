@@ -14,6 +14,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use fpl_resource_observation::{
     Confidence, Provenance, Service, ServiceCatalog, ServiceId, ServiceObservation, SCHEMA_VERSION,
 };
+use serde::Serialize;
 
 /// The provider string the daemon trusts for an application-owned lease. A
 /// lease that names another provider is ignored rather than guessed at.
@@ -41,6 +42,7 @@ pub struct Observed {
     pub kind: String,
     /// `<kind>.<node_name>` when the lease names its node, else `<kind>.<observer>`.
     pub name: String,
+    pub node: String,
     pub endpoints: BTreeSet<String>,
     pub attributes: BTreeMap<String, String>,
 }
@@ -92,6 +94,7 @@ pub fn observe(path: &Path) -> Result<Vec<Observed>, Error> {
             Observed {
                 service_id: one.service_id.clone(),
                 name: format!("{}.{node}", one.value.kind),
+                node,
                 kind: one.value.kind,
                 endpoints: one.value.endpoints,
                 attributes: one.value.attributes,
@@ -100,6 +103,112 @@ pub fn observe(path: &Path) -> Result<Vec<Observed>, Error> {
         .collect::<Vec<_>>();
     observed.sort_by(|left, right| left.name.cmp(&right.name));
     Ok(observed)
+}
+
+/// One Prometheus file-SD group, derived from a lease rather than a second
+/// service registry. A lease already says which endpoint answers, what it can
+/// be asked for, and where its probes live; this is only the projection a
+/// scraper consumes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PrometheusTarget {
+    pub targets: Vec<String>,
+    pub labels: BTreeMap<String, String>,
+}
+
+/// The scrape targets a fresh catalog publishes in Prometheus file-SD shape.
+///
+/// Only a lease that explicitly holds `soil:metrics` and names the Prometheus
+/// dialect is scrapeable. Guessing from a `/metrics` port would make an
+/// unrelated HTTP service look like a target, and silently scraping a service
+/// that did not grant that capability is worse than leaving it undiscovered.
+pub fn prometheus_file_sd(observed: &[Observed]) -> Vec<PrometheusTarget> {
+    let mut groups = Vec::new();
+    for one in observed {
+        if !one.holds("soil:metrics")
+            || one.attributes.get("metrics").map(String::as_str) != Some("prometheus")
+        {
+            continue;
+        }
+        for endpoint in &one.endpoints {
+            let Some((scheme, target)) = http_authority(endpoint) else {
+                continue;
+            };
+            let mut labels = BTreeMap::new();
+            labels.insert("service".into(), one.name.clone());
+            labels.insert("kind".into(), one.kind.clone());
+            labels.insert("node".into(), one.node.clone());
+            labels.insert("service_id".into(), one.service_id.0.clone());
+            labels.insert("mycelium_capability".into(), "soil:metrics".into());
+            labels.insert("mycelium_endpoint".into(), endpoint.clone());
+            labels.insert(
+                "__metrics_path__".into(),
+                one.attributes
+                    .get("metrics_path")
+                    .cloned()
+                    .unwrap_or_else(|| "/metrics".into()),
+            );
+            labels.insert("__scheme__".into(), scheme);
+            for probe in ["healthz", "readyz"] {
+                if let Some(path) = one.attributes.get(probe) {
+                    labels.insert(probe.into(), path.clone());
+                }
+            }
+            groups.push(PrometheusTarget {
+                targets: vec![target],
+                labels,
+            });
+        }
+    }
+    groups.sort_by(|left, right| left.targets.cmp(&right.targets));
+    groups
+}
+
+/// `scheme://host[:port]` -> `(scheme, host:port)`. Metrics endpoints are HTTP
+/// over the mesh, including an iroh-tun overlay address; a non-HTTP lease
+/// endpoint is not a Prometheus scrape target and is left alone.
+fn http_authority(endpoint: &str) -> Option<(String, String)> {
+    let (scheme, rest) = endpoint.split_once("://")?;
+    if scheme != "http" && scheme != "https" {
+        return None;
+    }
+    let authority = rest.split('/').next()?;
+    if authority.is_empty()
+        || authority.contains('@')
+        || authority.contains('?')
+        || authority.contains('#')
+        || authority.chars().any(char::is_whitespace)
+    {
+        return None;
+    }
+    let target = with_default_port(authority, if scheme == "https" { 443 } else { 80 })?;
+    Some((scheme.to_owned(), target))
+}
+
+fn with_default_port(authority: &str, default: u16) -> Option<String> {
+    if let Some(rest) = authority.strip_prefix('[') {
+        let (host, suffix) = rest.split_once(']')?;
+        if host.is_empty() || host.parse::<std::net::Ipv6Addr>().is_err() {
+            return None;
+        }
+        return match suffix {
+            "" => Some(format!("[{host}]:{default}")),
+            _ => {
+                let port = suffix.strip_prefix(':')?.parse::<u16>().ok()?;
+                (port != 0).then(|| format!("[{host}]:{port}"))
+            }
+        };
+    }
+    if authority.matches(':').count() > 1 {
+        return None;
+    }
+    match authority.rsplit_once(':') {
+        Some((host, port)) if !host.is_empty() => {
+            let port = port.parse::<u16>().ok()?;
+            (port != 0).then(|| format!("{host}:{port}"))
+        }
+        Some(_) => None,
+        None => Some(format!("{authority}:{default}")),
+    }
 }
 
 /// One service this process is currently offering.
@@ -236,6 +345,15 @@ impl Lease {
                 )));
             }
         }
+        for probe in ["healthz", "readyz"] {
+            if let Some(path) = self.attributes.get(probe) {
+                if !valid_probe_path(path) {
+                    return Err(invalid(format!(
+                        "{probe} {path:?} must be an absolute HTTP path (/...) with no query, fragment or whitespace"
+                    )));
+                }
+            }
+        }
         if self.ttl_secs == 0 || self.ttl_secs > MAX_TTL_SECS {
             return Err(invalid(format!(
                 "ttl_secs {} must be 1..={MAX_TTL_SECS}; the daemon expires anything longer",
@@ -286,6 +404,11 @@ struct SporeManifest {
     #[serde(default)]
     spore: SporeHeader,
     anycast: Option<AnycastClaim>,
+    /// Soil's existing grant table is the manifest signal: a package that
+    /// grants `soil:metrics` gets `/metrics` from its host, so its lease can
+    /// advertise the capability without inventing a second metrics registry.
+    #[serde(default)]
+    grants: BTreeMap<String, toml::Value>,
 }
 
 #[derive(Debug, Clone, Default, serde::Deserialize)]
@@ -336,6 +459,13 @@ pub fn lease_from_manifest(
     // them here is what stops a publisher advertising a service that a probe
     // then reads as a 404 outage.
     lease = lease.healthz("/healthz").readyz("/readyz");
+    if parsed
+        .grants
+        .keys()
+        .any(|key| key == "soil:metrics" || key.starts_with("soil:metrics."))
+    {
+        lease = lease.capability("soil:metrics").metrics("prometheus");
+    }
     for endpoint in endpoints {
         lease = lease.endpoint(endpoint.clone());
     }
@@ -530,6 +660,15 @@ impl Publisher {
         std::fs::rename(&temporary, &self.path)?;
         Ok(())
     }
+}
+
+fn valid_probe_path(path: &str) -> bool {
+    path.starts_with('/')
+        && !path.starts_with("//")
+        && path.len() <= 256
+        && !path.bytes().any(|byte| {
+            byte.is_ascii_whitespace() || byte == b'?' || byte == b'#' || byte.is_ascii_control()
+        })
 }
 
 fn invalid(message: impl Into<String>) -> Error {
@@ -780,6 +919,122 @@ mod tests {
         assert_eq!(scrapeable.len(), 1);
         assert_eq!(scrapeable[0].healthz(), Some("/healthz"));
         assert_eq!(scrapeable[0].readyz(), None);
+    }
+
+    #[test]
+    fn a_probe_path_is_an_absolute_http_path() {
+        let home = tempfile::tempdir().unwrap();
+        let publisher = Publisher::new(home.path(), "node-a");
+        for bad in [
+            "healthz",
+            "//healthz",
+            "/healthz?full=1",
+            "/health z",
+            "https://x/healthz",
+        ] {
+            assert!(
+                publisher.publish(&lease().healthz(bad)).is_err(),
+                "{bad:?} must be refused"
+            );
+        }
+        publisher
+            .publish(&lease().healthz("/healthz").readyz("/readyz"))
+            .unwrap();
+    }
+
+    #[test]
+    fn a_metrics_grant_in_a_spore_manifest_is_discovered() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("spore.toml"),
+            "[spore]\nid = \"dev.fungos.health-smoke\"\n\n[anycast]\nname = \"health-smoke\"\nkind = \"health-smoke\"\n\n[grants]\n\"soil:metrics\" = \"publish one counter per answered request\"\n",
+        )
+        .unwrap();
+        let lease = lease_from_manifest(dir.path(), &["http://[fd7a:115c:a1e0::1234]:9100".into()])
+            .unwrap()
+            .expect("the manifest claims a name");
+        assert_eq!(
+            lease.attributes().get(CAPABILITIES).map(String::as_str),
+            Some("soil:metrics")
+        );
+        assert_eq!(
+            lease.attributes().get("metrics").map(String::as_str),
+            Some("prometheus")
+        );
+        assert_eq!(
+            lease.attributes().get("healthz").map(String::as_str),
+            Some("/healthz")
+        );
+    }
+
+    #[test]
+    fn prometheus_file_sd_contains_only_declared_metrics_leases() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("application-services.json");
+        let publisher = Publisher::at(&path, "node-a");
+        publisher
+            .publish(
+                &Lease::new("health-smoke")
+                    .endpoint("http://[fd7a:115c:a1e0::1234]:9100")
+                    .capability("soil:metrics")
+                    .metrics("prometheus")
+                    .healthz("/healthz")
+                    .readyz("/readyz")
+                    .attribute("node_name", "pris.fpl.myc"),
+            )
+            .unwrap();
+        publisher
+            .publish(&Lease::new("unibus").endpoint("tcp://100.70.187.127:18790"))
+            .unwrap();
+        publisher
+            .publish(
+                &Lease::new("not-metrics")
+                    .endpoint("http://100.70.187.127:9000")
+                    .capability("soil:unibus"),
+            )
+            .unwrap();
+        publisher
+            .publish(
+                &Lease::new("bad-metrics")
+                    .endpoint("tcp://100.70.187.127:9001")
+                    .capability("soil:metrics")
+                    .metrics("prometheus"),
+            )
+            .unwrap();
+
+        let groups = prometheus_file_sd(&observe(&path).unwrap());
+        assert_eq!(groups.len(), 1, "{groups:?}");
+        assert_eq!(groups[0].targets, ["[fd7a:115c:a1e0::1234]:9100"]);
+        assert_eq!(
+            groups[0].labels.get("service").map(String::as_str),
+            Some("health-smoke.pris.fpl.myc")
+        );
+        assert_eq!(
+            groups[0].labels.get("__scheme__").map(String::as_str),
+            Some("http")
+        );
+        assert_eq!(
+            groups[0].labels.get("__metrics_path__").map(String::as_str),
+            Some("/metrics")
+        );
+        assert_eq!(
+            groups[0].labels.get("readyz").map(String::as_str),
+            Some("/readyz")
+        );
+    }
+
+    #[test]
+    fn an_http_overlay_endpoint_is_a_valid_scrape_target() {
+        assert_eq!(
+            http_authority("http://[fd7a:115c:a1e0::1]:9100"),
+            Some(("http".into(), "[fd7a:115c:a1e0::1]:9100".into()))
+        );
+        assert_eq!(
+            http_authority("https://100.108.9.93"),
+            Some(("https".into(), "100.108.9.93:443".into()))
+        );
+        assert!(http_authority("tcp://100.108.9.93:9100").is_none());
+        assert!(http_authority("http://user:pass@100.108.9.93:9100").is_none());
     }
 
     #[test]

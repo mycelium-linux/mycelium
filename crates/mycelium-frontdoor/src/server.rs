@@ -462,9 +462,14 @@ async fn usage_report(State(state): State<FrontdoorState>) -> axum::Json<Frontdo
 
 async fn metrics_report(State(state): State<FrontdoorState>) -> Response<Body> {
     let snapshot = state.usage.snapshot();
+    let mut body = prometheus(&snapshot);
+    {
+        let services = state.services.read().unwrap();
+        body.push_str(&storage_prometheus(services.storage()));
+    }
     Response::builder()
         .header("content-type", "text/plain; version=0.0.4; charset=utf-8")
-        .body(Body::from(prometheus(&snapshot)))
+        .body(Body::from(body))
         .unwrap_or_else(|_| text(StatusCode::INTERNAL_SERVER_ERROR, "invalid response"))
 }
 
@@ -518,6 +523,100 @@ fn prometheus(snapshot: &FrontdoorUsageSnapshot) -> String {
                 "{full}{{{label}=\"{}\"}} {}\n",
                 escape_label(value),
                 counts.completion_tokens
+            ));
+        }
+    }
+    body
+}
+
+/// Storage capability and capacity, rendered from leases the frontdoor already
+/// observes. The catalog owns discovery and expiry; this endpoint only projects
+/// it. A lease that did not declare `soil:metrics` never reaches here.
+fn storage_prometheus(storage: &[crate::discovery::StorageMetric]) -> String {
+    if storage.is_empty() {
+        return String::new();
+    }
+    let mut body = String::new();
+    for (name, help, kind) in [
+        (
+            "mycelium_storage_capability_info",
+            "Durable storage capability observed from a service lease",
+            "gauge",
+        ),
+        (
+            "mycelium_storage_up",
+            "1 when the storage health is healthy or degraded, else 0",
+            "gauge",
+        ),
+        (
+            "mycelium_storage_capacity_bytes",
+            "Total capacity reported by the storage lease",
+            "gauge",
+        ),
+        (
+            "mycelium_storage_free_bytes",
+            "Free bytes reported by the storage lease",
+            "gauge",
+        ),
+        (
+            "mycelium_storage_reserved_bytes",
+            "Bytes reserved from free space by the storage lease",
+            "gauge",
+        ),
+        (
+            "mycelium_storage_headroom_bytes",
+            "Free bytes minus reserved bytes",
+            "gauge",
+        ),
+        (
+            "mycelium_storage_pin_eligible",
+            "1 when the storage lease is eligible to hold a durable pin",
+            "gauge",
+        ),
+    ] {
+        body.push_str(&format!("# HELP {name} {help}\n# TYPE {name} {kind}\n"));
+    }
+    body.push_str("# HELP mycelium_storage_last_scrub_timestamp_seconds Last successful scrub time reported by the storage lease\n# TYPE mycelium_storage_last_scrub_timestamp_seconds gauge\n");
+    for storage in storage {
+        let labels = format!(
+            "service_id=\"{}\",node=\"{}\",site=\"{}\",kind=\"{}\",failure_domain=\"{}\",health=\"{}\",mounted_identity=\"{}\"",
+            escape_label(&storage.service_id),
+            escape_label(&storage.node),
+            escape_label(&storage.site),
+            escape_label(&storage.kind),
+            escape_label(&storage.failure_domain),
+            escape_label(&storage.health),
+            escape_label(storage.mounted_identity.as_deref().unwrap_or("")),
+        );
+        body.push_str(&format!("mycelium_storage_capability_info{{{labels}}} 1\n"));
+        body.push_str(&format!(
+            "mycelium_storage_up{{{labels}}} {}\n",
+            u8::from(matches!(storage.health.as_str(), "healthy" | "degraded"))
+        ));
+        body.push_str(&format!(
+            "mycelium_storage_capacity_bytes{{{labels}}} {}\n",
+            storage.total_bytes
+        ));
+        body.push_str(&format!(
+            "mycelium_storage_free_bytes{{{labels}}} {}\n",
+            storage.free_bytes
+        ));
+        body.push_str(&format!(
+            "mycelium_storage_reserved_bytes{{{labels}}} {}\n",
+            storage.reserved_bytes
+        ));
+        body.push_str(&format!(
+            "mycelium_storage_headroom_bytes{{{labels}}} {}\n",
+            storage.headroom_bytes()
+        ));
+        body.push_str(&format!(
+            "mycelium_storage_pin_eligible{{{labels}}} {}\n",
+            u8::from(storage.pin_eligible)
+        ));
+        if let Some(last_scrub_ms) = storage.last_scrub_ms {
+            body.push_str(&format!(
+                "mycelium_storage_last_scrub_timestamp_seconds{{{labels}}} {:.3}\n",
+                last_scrub_ms as f64 / 1000.0
             ));
         }
     }
@@ -1368,6 +1467,41 @@ mod tests {
         let body = prometheus(&snapshot);
         assert!(body.contains(r#"model="evil\"} 1\n""#));
         assert!(!body.contains("\n 1\n"));
+    }
+
+    #[test]
+    fn storage_leases_render_capability_capacity_and_headroom() {
+        let metric = crate::discovery::StorageMetric {
+            service_id: "service/local/application/storage-nas".into(),
+            node: "local-node".into(),
+            site: "studio".into(),
+            kind: "nas".into(),
+            failure_domain: "rack-a".into(),
+            health: "degraded".into(),
+            total_bytes: 1000,
+            free_bytes: 600,
+            reserved_bytes: 100,
+            mounted_identity: Some("fs:nas-a".into()),
+            last_scrub_ms: Some(1_700_000_000_000),
+            pin_eligible: true,
+        };
+        let body = storage_prometheus(&[metric]);
+        assert!(body.contains("mycelium_storage_capability_info{service_id=\"service/local/application/storage-nas\",node=\"local-node\",site=\"studio\",kind=\"nas\",failure_domain=\"rack-a\",health=\"degraded\",mounted_identity=\"fs:nas-a\"} 1"), "{body}");
+        assert!(body.contains("mycelium_storage_up{"), "{body}");
+        assert!(
+            body.contains("} 1\nmycelium_storage_capacity_bytes{"),
+            "{body}"
+        );
+        assert!(body.contains("mycelium_storage_capacity_bytes{"), "{body}");
+        assert!(body.contains("} 1000\n"), "{body}");
+        assert!(body.contains("mycelium_storage_headroom_bytes{"), "{body}");
+        assert!(body.contains("} 500\n"), "{body}");
+        assert!(body.contains("mycelium_storage_pin_eligible{"), "{body}");
+        assert!(
+            body.contains("mycelium_storage_last_scrub_timestamp_seconds{"),
+            "{body}"
+        );
+        assert!(body.contains("} 1700000000.000\n"), "{body}");
     }
 
     #[test]
