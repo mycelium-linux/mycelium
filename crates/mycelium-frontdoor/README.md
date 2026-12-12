@@ -48,7 +48,7 @@ the file changes:
     {
       "name": "mcp",
       "hosts": ["mcp.myc"],
-      "upstream": "http://127.0.0.1:8000",
+      "service_kind": "mcp",
       "priority": 10
     }
   ]
@@ -76,7 +76,11 @@ catalog every `service_refresh_secs`. Only connection failures advance to the
 next candidate. A timeout or an HTTP response does not retry, because replaying a
 non-idempotent request could duplicate work. Remote loopback hints are ignored; a
 peer's `127.0.0.1` is not this host. `mycelium_bin` is required for any route
-with `service_kind`.
+with `service_kind`. Omit `upstream` on a discovery route: a hard-coded upstream
+owns the name and masks the lease, which is how an example MCP route can keep
+sending `mcp.myc` to a stale local port. An HTTP endpoint over an iroh-tun
+overlay address is an ordinary mesh candidate; the tunnel is L3, not a second
+route registry.
 
 ### Credentials per target
 

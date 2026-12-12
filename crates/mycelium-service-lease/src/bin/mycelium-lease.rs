@@ -15,6 +15,7 @@ const USAGE: &str = "usage:\n  \
   mycelium-lease publish --node-id ID --kind KIND --endpoint URI [--endpoint URI]...\n    \
                        [--attribute KEY=VALUE]... [--ttl SECS] [--every SECS]\n    \
                        [--home DIR] [--path FILE] [--once]\n  \
+  mycelium-lease targets [--tag KEY[=VALUE]] [--home DIR] [--path FILE]\n  \
   mycelium-lease withdraw --node-id ID --kind KIND [--home DIR] [--path FILE]\n";
 
 fn main() -> ExitCode {
@@ -88,20 +89,7 @@ fn run(args: Vec<String>) -> Result<(), String> {
             // from, so a service that wants scraping says so in its lease.
             let seen = mycelium_service_lease::observe(publisher.path())
                 .map_err(|error| error.to_string())?;
-            for one in seen {
-                if let Some((key, value)) = &options.tag {
-                    let held = one.attributes.get(key);
-                    // A capability is held inside one space-separated attribute,
-                    // so `--tag soil:metrics` has to ask the lease rather than
-                    // look for an attribute named after it.
-                    let keep = match value {
-                        Some(value) => held == Some(value),
-                        None => held.is_some() || one.holds(key),
-                    };
-                    if !keep {
-                        continue;
-                    }
-                }
+            for one in seen.into_iter().filter(|one| options.keeps(one)) {
                 println!(
                     "{} {} healthz={} readyz={} capabilities={}",
                     one.name,
@@ -114,6 +102,23 @@ fn run(args: Vec<String>) -> Result<(), String> {
                         .unwrap_or("-")
                 );
             }
+            Ok(())
+        }
+        "targets" => {
+            // The same observation `list` uses, projected into Prometheus'
+            // file-SD shape. This is a view of the lease catalog, not a second
+            // registry: the daemon still owns discovery and expiry.
+            let seen = mycelium_service_lease::observe(publisher.path())
+                .map_err(|error| error.to_string())?;
+            let seen = seen
+                .into_iter()
+                .filter(|one| options.keeps(one))
+                .collect::<Vec<_>>();
+            let groups = mycelium_service_lease::prometheus_file_sd(&seen);
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&groups).map_err(|error| error.to_string())?
+            );
             Ok(())
         }
         other => Err(format!("unknown command {other:?}\n{USAGE}")),
@@ -243,7 +248,7 @@ impl Options {
             }
         }
         if options.node_id.is_empty() {
-            if command == "list" {
+            if command == "list" || command == "targets" {
                 // Listing is an observation, not an assertion: it needs no
                 // identity of its own to read what the catalog already says.
             } else {
@@ -278,6 +283,21 @@ impl Options {
                         .collect()
                 }),
             None => Ok(vec![self.lease()?]),
+        }
+    }
+
+    /// A tag is either `KEY` (present or held as a capability) or `KEY=VALUE`.
+    /// A capability is held inside one space-separated attribute, so
+    /// `--tag soil:metrics` has to ask the lease rather than look for an
+    /// attribute named after it.
+    fn keeps(&self, one: &mycelium_service_lease::Observed) -> bool {
+        let Some((key, value)) = &self.tag else {
+            return true;
+        };
+        let held = one.attributes.get(key);
+        match value {
+            Some(value) => held == Some(value),
+            None => held.is_some() || one.holds(key),
         }
     }
 

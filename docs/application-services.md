@@ -78,6 +78,41 @@ not an address of its own (`project_service_records`). Services project onto sit
 records only: a flat service name would collide across sites, and a service is an
 entrance into one site.
 
+## Metrics discovery
+
+A Spore that grants `soil:metrics` already gets `GET /metrics` from its host. The
+lease publisher reads that grant from `spore.toml` and adds the same capability to
+the lease, plus `metrics=prometheus` and the gateway's `/healthz`/`/readyz` paths.
+This is detection of an existing WIT grant, not a second metrics registry and not
+a guess from a listening port.
+
+Only leases that explicitly hold `soil:metrics` and name the `prometheus` dialect
+become scrape targets. The observation catalog is then projected into Prometheus
+file-SD shape, with one group per HTTP(S) endpoint (including an iroh-tun overlay
+address) and labels for the service, node, kind, endpoint, capability and probes:
+
+```console
+$ mycelium-lease targets --tag soil:metrics > /etc/prometheus/file_sd/mycelium.json
+[
+  {
+    "targets": ["[fd7a:115c:a1e0::1234]:9100"],
+    "labels": {
+      "__metrics_path__": "/metrics",
+      "__scheme__": "http",
+      "healthz": "/healthz",
+      "kind": "health-smoke",
+      "node": "pris.fpl.myc",
+      "service": "health-smoke.pris.fpl.myc"
+    }
+  }
+]
+```
+
+The frontdoor treats the same HTTP endpoint as an ordinary catalog candidate; an
+endpoint over the iroh-tun overlay needs no separate route registry. Expiry,
+ownership and renewal stay in the lease catalog, so Prometheus drops a target when
+the lease stops renewing rather than when a hand-maintained list is edited.
+
 ## Manual runbook
 
 1. Have the local application atomically publish the shared catalog to its dedicated

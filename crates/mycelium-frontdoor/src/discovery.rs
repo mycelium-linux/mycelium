@@ -299,6 +299,33 @@ mod tests {
     }
 
     #[test]
+    fn an_http_endpoint_over_iroh_tun_is_an_ordinary_mesh_candidate() {
+        let catalog = json!({
+            "schema_version": 1,
+            "observations": [observation(
+                "overlay",
+                "mycelium-application-owner-lease",
+                "local-node",
+                "local-node",
+                200,
+                json!(["health-smoke.myc"]),
+                json!(["http://[fd7a:115c:a1e0::1234]:9100"]),
+            )]
+        });
+        let index = ServiceIndex::from_catalog("local-node", &catalog, 150).unwrap();
+        let candidates = index.candidates("ai");
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(
+            candidates[0].url.as_str(),
+            "http://[fd7a:115c:a1e0::1234]:9100/"
+        );
+        assert_eq!(
+            index.hosts().get("health-smoke.myc").map(String::as_str),
+            Some("ai")
+        );
+    }
+
+    #[test]
     fn a_catalog_that_is_not_the_service_contract_is_rejected() {
         assert!(ServiceIndex::from_catalog(
             "local-node",

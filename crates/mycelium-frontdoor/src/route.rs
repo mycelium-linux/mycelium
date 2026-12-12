@@ -252,6 +252,20 @@ mod tests {
     }
 
     #[test]
+    fn a_discovery_only_configured_route_uses_the_lease_not_a_static_upstream() {
+        let mut mcp = route("mcp", &["mcp.myc"], 10);
+        mcp.upstreams.clear();
+        mcp.service_kind = Some("mcp".into());
+        let mut table = RouteTable::new(vec![mcp], None);
+        table.set_discovered(&index_with(&[("mcp.myc", "mcp")]));
+        let selected = table.select("mcp.myc").expect("configured mcp route");
+        assert_eq!(selected.name, "mcp");
+        assert_eq!(selected.service_kind.as_deref(), Some("mcp"));
+        assert!(selected.upstreams.is_empty());
+        assert_eq!(table.derived_routes(), 0);
+    }
+
+    #[test]
     fn an_unknown_myc_name_is_not_covered_by_the_default_route() {
         let table = RouteTable::new(
             vec![route("default", &["ai.myc"], 0)],

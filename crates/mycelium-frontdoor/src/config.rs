@@ -319,6 +319,24 @@ mod tests {
     }
 
     #[test]
+    fn example_mcp_route_is_discovery_only_so_a_lease_can_own_it() {
+        let config: FrontdoorConfig =
+            serde_json::from_str(include_str!("../examples/routes.json")).unwrap();
+        config.validate().unwrap();
+        let mcp = config
+            .routes
+            .iter()
+            .find(|route| route.name == "mcp")
+            .expect("example has an mcp route");
+        assert_eq!(mcp.service_kind.as_deref(), Some("mcp"));
+        assert!(
+            mcp.upstreams.is_empty(),
+            "a static upstream masks the native MCP lease: {:?}",
+            mcp.upstreams
+        );
+    }
+
+    #[test]
     fn rejects_unknown_default_route() {
         let config = config(
             r#"{
