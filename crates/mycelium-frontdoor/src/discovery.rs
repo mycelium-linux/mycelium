@@ -27,6 +27,37 @@ pub struct ServiceIndex {
     /// them. This is the host table the frontdoor derives instead of asking every
     /// node to keep a hand-edited route file.
     hosts: BTreeMap<String, String>,
+    /// Durable-storage observations, projected from the same lease catalog. The
+    /// frontdoor serves these on its existing metrics endpoint; this is a view,
+    /// not a second capability or capacity registry.
+    storage: Vec<StorageMetric>,
+}
+
+/// One storage lease, in the shape the existing metrics endpoint renders.
+///
+/// The field names mirror the durable-storage policy's capability record, but
+/// the values arrive as ordinary lease attributes. Nothing here selects a
+/// placement or changes a storage policy.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StorageMetric {
+    pub service_id: String,
+    pub node: String,
+    pub site: String,
+    pub kind: String,
+    pub failure_domain: String,
+    pub health: String,
+    pub total_bytes: u64,
+    pub free_bytes: u64,
+    pub reserved_bytes: u64,
+    pub mounted_identity: Option<String>,
+    pub last_scrub_ms: Option<i64>,
+    pub pin_eligible: bool,
+}
+
+impl StorageMetric {
+    pub fn headroom_bytes(&self) -> u64 {
+        self.free_bytes.saturating_sub(self.reserved_bytes)
+    }
 }
 
 impl ServiceIndex {
@@ -40,6 +71,10 @@ impl ServiceIndex {
 
     pub fn hosts(&self) -> &BTreeMap<String, String> {
         &self.hosts
+    }
+
+    pub fn storage(&self) -> &[StorageMetric] {
+        &self.storage
     }
 
     pub fn len(&self) -> usize {
@@ -81,10 +116,17 @@ impl ServiceIndex {
         }
         let mut by_kind: BTreeMap<String, Vec<Candidate>> = BTreeMap::new();
         let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
+        let mut storage = Vec::new();
+        let mut storage_seen = BTreeSet::new();
         for observation in &catalog.observations {
             let kind = observation.value.kind.as_str();
             if kind.is_empty() || observation.expires_at <= now {
                 continue;
+            }
+            if let Some(metric) = storage_metric(observation) {
+                if storage_seen.insert(metric.service_id.clone()) {
+                    storage.push(metric);
+                }
             }
             let observer = Some(observation.provenance.observer.as_str());
             let node = observation
@@ -132,12 +174,76 @@ impl ServiceIndex {
                     .then_with(|| left.url.as_str().cmp(right.url.as_str()))
             });
         }
+        storage.sort_by(|left, right| left.service_id.cmp(&right.service_id));
         Ok(Self {
             local_node: Some(local_node.to_owned()),
             by_kind,
             hosts,
+            storage,
         })
     }
+}
+
+/// A storage lease must opt into the existing metrics capability and carry the
+/// capacity fields it claims. A malformed or partial record is omitted rather
+/// than rendered with a made-up zero.
+fn storage_metric(
+    observation: &fpl_resource_observation::ServiceObservation,
+) -> Option<StorageMetric> {
+    let attributes = &observation.value.attributes;
+    let capabilities = attributes.get("capabilities")?;
+    if !capabilities
+        .split_whitespace()
+        .any(|capability| capability == "soil:metrics")
+    {
+        return None;
+    }
+    let kind = attributes.get("storage_kind")?.to_ascii_lowercase();
+    if !matches!(
+        kind.as_str(),
+        "nas" | "raid" | "local_disk" | "object_store"
+    ) {
+        return None;
+    }
+    let health = attributes.get("storage_health")?.to_ascii_lowercase();
+    if !matches!(health.as_str(), "healthy" | "degraded" | "full" | "offline") {
+        return None;
+    }
+    let site = attributes.get("storage_site")?.clone();
+    let failure_domain = attributes.get("storage_failure_domain")?.clone();
+    let total_bytes = attributes.get("storage_total_bytes")?.parse::<u64>().ok()?;
+    let free_bytes = attributes.get("storage_free_bytes")?.parse::<u64>().ok()?;
+    let reserved_bytes = attributes
+        .get("storage_reserved_bytes")
+        .and_then(|value| value.parse::<u64>().ok())
+        .unwrap_or(0);
+    if total_bytes == 0 || free_bytes > total_bytes || reserved_bytes > total_bytes {
+        return None;
+    }
+    let pin_eligible = attributes
+        .get("storage_pin_eligible")
+        .is_some_and(|value| value == "true" || value == "1");
+    let last_scrub_ms = attributes
+        .get("storage_last_scrub_ms")
+        .and_then(|value| value.parse::<i64>().ok())
+        .filter(|value| *value >= 0);
+    Some(StorageMetric {
+        service_id: observation.service_id.0.clone(),
+        node: attributes
+            .get("node_id")
+            .cloned()
+            .unwrap_or_else(|| observation.provenance.observer.clone()),
+        site,
+        kind,
+        failure_domain,
+        health,
+        total_bytes,
+        free_bytes,
+        reserved_bytes,
+        mounted_identity: attributes.get("storage_mounted_identity").cloned(),
+        last_scrub_ms,
+        pin_eligible,
+    })
 }
 
 pub(crate) fn is_loopback(url: &reqwest::Url) -> bool {
@@ -323,6 +429,74 @@ mod tests {
             index.hosts().get("health-smoke.myc").map(String::as_str),
             Some("ai")
         );
+    }
+
+    #[test]
+    fn storage_capability_is_projected_only_from_an_opted_in_lease() {
+        let catalog = json!({
+            "schema_version": 1,
+            "observations": [
+                {
+                    "schema_version": 1,
+                    "service_id": "service/local/application/storage-nas",
+                    "observed_at": 100,
+                    "expires_at": 200,
+                    "provenance": {"provider": "mycelium-application-owner-lease", "observer": "local-node"},
+                    "confidence": "strong",
+                    "value": {
+                        "kind": "storage",
+                        "names": ["storage"],
+                        "endpoints": ["http://127.0.0.1:7200"],
+                        "attributes": {
+                            "node_id": "local-node",
+                            "capabilities": "soil:metrics",
+                            "metrics": "prometheus",
+                            "storage_kind": "nas",
+                            "storage_site": "studio",
+                            "storage_failure_domain": "rack-a",
+                            "storage_total_bytes": "1000",
+                            "storage_free_bytes": "600",
+                            "storage_reserved_bytes": "100",
+                            "storage_health": "healthy",
+                            "storage_mounted_identity": "fs:nas-a",
+                            "storage_last_scrub_ms": "1700000000000",
+                            "storage_pin_eligible": "true"
+                        }
+                    }
+                },
+                {
+                    "schema_version": 1,
+                    "service_id": "service/local/application/no-metrics",
+                    "observed_at": 100,
+                    "expires_at": 200,
+                    "provenance": {"provider": "mdns", "observer": "local-node"},
+                    "confidence": "strong",
+                    "value": {
+                        "kind": "storage",
+                        "endpoints": ["http://127.0.0.1:7201"],
+                        "attributes": {
+                            "node_id": "local-node",
+                            "storage_kind": "nas",
+                            "storage_site": "studio",
+                            "storage_failure_domain": "rack-b",
+                            "storage_total_bytes": "1000",
+                            "storage_free_bytes": "600",
+                            "storage_health": "healthy"
+                        }
+                    }
+                }
+            ]
+        });
+        let index = ServiceIndex::from_catalog("local-node", &catalog, 150).unwrap();
+        assert_eq!(index.storage().len(), 1);
+        let storage = &index.storage()[0];
+        assert_eq!(storage.node, "local-node");
+        assert_eq!(storage.site, "studio");
+        assert_eq!(storage.kind, "nas");
+        assert_eq!(storage.health, "healthy");
+        assert_eq!(storage.headroom_bytes(), 500);
+        assert!(storage.pin_eligible);
+        assert_eq!(storage.last_scrub_ms, Some(1_700_000_000_000));
     }
 
     #[test]
