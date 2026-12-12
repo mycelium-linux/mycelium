@@ -1,5 +1,5 @@
 use axum::body::Bytes;
-use axum::http::StatusCode;
+use axum::http::{header, StatusCode};
 use axum::routing::get;
 use axum::{Json, Router};
 use futures_util::StreamExt;
@@ -73,6 +73,62 @@ async fn start_frontdoor_tls(
         }
     });
     Ok((address, handle))
+}
+
+
+#[tokio::test]
+async fn relays_upstream_redirects_and_cookies() -> Result<(), Box<dyn std::error::Error>> {
+    let upstream = TcpListener::bind("127.0.0.1:0").await?;
+    let upstream_addr = upstream.local_addr()?;
+    let upstream_handle = tokio::spawn(async move {
+        axum::serve(
+            upstream,
+            Router::new().route(
+                "/start",
+                get(|| async {
+                    (
+                        StatusCode::FOUND,
+                        [
+                            (header::LOCATION, "/finish"),
+                            (header::SET_COOKIE, "canary_session=fixture; Path=/; HttpOnly"),
+                        ],
+                    )
+                }),
+            ),
+        )
+        .await
+        .expect("upstream serve should succeed");
+    });
+
+    let route_path = temp_path("redirect");
+    fs::write(
+        &route_path,
+        format!(
+            r#"{{"routes": [{{"name": "auth", "hosts": ["auth.myc"],
+                "upstream": "http://127.0.0.1:{}"}}]}}"#,
+            upstream_addr.port()
+        ),
+    )?;
+    let (addr, frontdoor) = start_frontdoor(route_path.clone(), None).await?;
+    let client = Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?;
+    assert!(wait_health(&addr, &client).await);
+    let response = client
+        .get(format!("http://127.0.0.1:{}/start", addr.port()))
+        .header("host", "auth.myc")
+        .send()
+        .await?;
+    assert_eq!(response.status(), StatusCode::FOUND);
+    assert_eq!(response.headers()[header::LOCATION], "/finish");
+    assert_eq!(
+        response.headers()[header::SET_COOKIE],
+        "canary_session=fixture; Path=/; HttpOnly"
+    );
+    frontdoor.abort();
+    upstream_handle.abort();
+    let _ = fs::remove_file(route_path);
+    Ok(())
 }
 
 #[tokio::test]

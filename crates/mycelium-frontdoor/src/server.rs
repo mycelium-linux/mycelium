@@ -170,6 +170,10 @@ pub async fn run_with_options(
         client: reqwest::Client::builder()
             .timeout(Duration::from_secs(300))
             .pool_max_idle_per_host(64)
+            // A reverse proxy must relay 3xx responses. Following an upstream
+            // login/callback redirect here drops the browser's cookie and state
+            // boundary (OIDC callback never reaches the app).
+            .redirect(reqwest::redirect::Policy::none())
             .build()?,
         table: table.clone(),
         services,
