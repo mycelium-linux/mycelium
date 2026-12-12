@@ -124,7 +124,7 @@ separate scrape config, or new grant.
 ```console
 mycelium-lease publish --node-id "$NODE_ID" --kind storage \
   --endpoint "http://$STORAGE_HOST:$PORT" \
-  --label storage --capability soil:metrics --metrics prometheus \
+  --capability soil:metrics --metrics prometheus \
   --attribute storage_kind=nas \
   --attribute storage_site=studio \
   --attribute storage_failure_domain=rack-a \
