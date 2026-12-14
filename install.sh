@@ -112,6 +112,10 @@ REACHABLE=
 VFS_CONFIG=
 VFS_ROOT=${MYCELIUM_VFS_ROOT:-$HOME/fungos-node}
 VFS_MOUNT=${MYCELIUM_VFS_MOUNT:-$HOME/fungOS}
+CLIENT_IDENTITY_CERT=
+CLIENT_IDENTITY_KEY=
+CLIENT_IDENTITY_CA=
+CLIENT_IDENTITY_HOSTS=
 FAILED=
 UNSTARTED=
 SUDO=
@@ -132,6 +136,11 @@ Core:
   --claim-file PATH      redeem a claim from a file
   --local-frontdoor      install the loopback HTTPS frontdoor
   --trust-cert           trust the generated frontdoor CA (prompted by default)
+  --client-identity-cert PATH
+  --client-identity-key PATH  import an existing client certificate/key into the
+                         macOS login Keychain after the frontdoor is installed
+  --client-identity-ca PATH   issuing CA for that identity (chain verification)
+  --client-identity-host HOST prefer that identity for HOST (repeatable)
   --no-enroll            install/update only; do not enroll
   --no-start             write service definitions but do not start them
   --enable-updates       enable automatic updates (default: enabled for --release,
@@ -752,6 +761,21 @@ install_frontdoor() {
     else
         run "$MYC" frontdoor install --write
     fi
+}
+
+install_frontdoor_identity() {
+    if [ -z "$CLIENT_IDENTITY_CERT$CLIENT_IDENTITY_KEY$CLIENT_IDENTITY_CA$CLIENT_IDENTITY_HOSTS" ]; then
+        return 0
+    fi
+    [ "$(uname -s)" = Darwin ] || die "client Keychain identities are macOS-only"
+    [ -n "$CLIENT_IDENTITY_CERT" ] && [ -n "$CLIENT_IDENTITY_KEY" ] \
+        || die "--client-identity-cert and --client-identity-key must be used together"
+    [ -n "$CLIENT_IDENTITY_HOSTS" ] || die "pass at least one --client-identity-host"
+    MYC="$LOCAL_BIN/mycelium"
+    set -- --cert "$CLIENT_IDENTITY_CERT" --key "$CLIENT_IDENTITY_KEY"
+    [ -n "$CLIENT_IDENTITY_CA" ] && set -- "$@" --ca "$CLIENT_IDENTITY_CA"
+    for host in $CLIENT_IDENTITY_HOSTS; do set -- "$@" --host "$host"; done
+    run "$MYC" frontdoor identity install "$@" --write
 }
 
 install_operator() {
@@ -2010,6 +2034,10 @@ parse_args() {
             --vfs-role) [ $# -ge 2 ] || die "--vfs-role needs full or cache"; VFS_ROLE=$2; declared VFS_ROLE; shift 2 ;;
             --trust-cert) TRUST_CERT=yes; shift ;;
             --no-trust-cert) TRUST_CERT=no; shift ;;
+            --client-identity-cert) [ $# -ge 2 ] || die "--client-identity-cert needs a path"; CLIENT_IDENTITY_CERT=$2; shift 2 ;;
+            --client-identity-key) [ $# -ge 2 ] || die "--client-identity-key needs a path"; CLIENT_IDENTITY_KEY=$2; shift 2 ;;
+            --client-identity-ca) [ $# -ge 2 ] || die "--client-identity-ca needs a path"; CLIENT_IDENTITY_CA=$2; shift 2 ;;
+            --client-identity-host) [ $# -ge 2 ] || die "--client-identity-host needs a host"; CLIENT_IDENTITY_HOSTS="$CLIENT_IDENTITY_HOSTS $2"; shift 2 ;;
             --local-frontdoor|--local-gateway) LOCAL_FRONTDOOR=1; shift ;;
             --gateway) [ $# -ge 2 ] || die "--gateway needs a URL"; GATEWAY=$2; shift 2 ;;
             --claim|--code) [ $# -ge 2 ] || die "$1 needs a code"; CLAIM=$2; shift 2 ;;
@@ -2282,6 +2310,7 @@ main() {
     if [ "$VPN" = yes ]; then run_component vpn install_vpn; fi
     if [ "$DNS" = yes ]; then run_component dns install_dns; fi
     if [ "$FRONTDOOR" = yes ]; then run_component frontdoor install_frontdoor; fi
+    if [ "$FRONTDOOR" = yes ]; then run_component frontdoor-identity install_frontdoor_identity; fi
     if [ "$OPERATOR" = yes ]; then run_component operator install_operator; fi
     if [ "$GEODE" = yes ]; then run_component geode install_geode; fi
     if [ "$VFS" = yes ]; then run_component vfs install_vfs; fi

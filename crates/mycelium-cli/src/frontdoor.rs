@@ -46,7 +46,8 @@ const USAGE: &str = "mycelium frontdoor status [--json] [--path MYCELIUM-HOME]\n
 mycelium frontdoor usage [--json] [--fleet] [--path MYCELIUM-HOME]\n\
 mycelium frontdoor install [--write|--dry-run] [--trust-cert] [--listen ADDR] [--routes PATH] [--cert PATH --key PATH] [--client-ca PATH | --no-client-ca] [--frontdoor-bin PATH] [--ingress-bin PATH] [--path MYCELIUM-HOME]\n\
 mycelium frontdoor renew [--write|--dry-run] [--trust-cert] [--allow-new-ca] [--path MYCELIUM-HOME]\n\
-mycelium frontdoor uninstall [--write|--dry-run] [--path MYCELIUM-HOME]";
+mycelium frontdoor uninstall [--write|--dry-run] [--path MYCELIUM-HOME]\n\
+mycelium frontdoor identity status|install|uninstall";
 
 #[derive(Clone, Debug)]
 pub struct Paths {
@@ -390,6 +391,7 @@ pub async fn run(args: &[String]) -> Result<Vec<String>, String> {
         "install" => install(rest).await,
         "renew" => renew(rest).await,
         "uninstall" => uninstall(rest),
+        "identity" => crate::frontdoor_identity::run(rest),
         "help" | "--help" | "-h" => Ok(USAGE.lines().map(str::to_owned).collect()),
         other => Err(format!(
             "unknown frontdoor action `{other}` (see `mycelium frontdoor --help`)"
