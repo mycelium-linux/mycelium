@@ -593,6 +593,11 @@ impl Engine {
             "client_id": record.fields.get("client_id"),
             "issuer": record.fields.get("issuer"),
             "audience": record.fields.get("audience"),
+            // The edge gateway forwards this field as x-mycelium-tenant. The
+            // backend's identity gate requires it; omitting it here drops the
+            // tenant at the authority -> gateway hop and every authenticated
+            // tool fails with "authenticated identity is incomplete".
+            "tenant": record.fields.get("tenant").cloned().unwrap_or(Value::Null),
             "family_id": family,
             "scopes": scopes,
             "consent": record.fields.get("consent").cloned().unwrap_or(Value::Null),
@@ -1061,6 +1066,42 @@ mod tests {
     }
 
     #[test]
+    fn validate_preserves_the_complete_gateway_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let (pem, admin) = keypair();
+        let authority = engine(dir.path(), Arc::new(StaticSecrets::new(&pem, &admin)));
+        let issued = authority.issue(grant()).unwrap();
+        let view = authority
+            .validate(&issued.access_token, "mcp:read")
+            .unwrap();
+        assert_eq!(view["valid"], true);
+        assert_eq!(view["email"], "canary@fpl.dev");
+        assert_eq!(view["subject"], "subject-test");
+        assert_eq!(view["issuer"], "https://sso.fpl.dev");
+        assert_eq!(view["client_id"], "client-test");
+        assert_eq!(view["audience"], "https://mcp.fpl.dev/mcp");
+        // This is the field the gateway maps to x-mycelium-tenant. The
+        // backend requires a non-empty tenant when REQUIRE_TENANT is set.
+        assert_eq!(view["tenant"], "fpl");
+        assert!(view["scopes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|scope| scope == "mcp:read"));
+
+        let refreshed = authority
+            .refresh("client-test", &issued.refresh_token)
+            .unwrap();
+        let view = authority
+            .validate(&refreshed.access_token, "mcp:read")
+            .unwrap();
+        assert_eq!(
+            view["tenant"], "fpl",
+            "tenant must survive refresh rotation"
+        );
+    }
+
+    #[test]
     fn concurrent_refresh_has_one_winner() {
         let dir = tempfile::tempdir().unwrap();
         let (pem, admin) = keypair();
@@ -1148,7 +1189,8 @@ mod tests {
         assert_eq!(summary["refresh"], 1);
         drop(authority);
         let authority = Authority::open(config, Box::new(secrets)).unwrap();
-        assert!(authority.validate(legacy_access, "mcp:read").is_ok());
+        let legacy_view = authority.validate(legacy_access, "mcp:read").unwrap();
+        assert_eq!(legacy_view["tenant"], "fpl");
         assert!(authority.refresh("legacy-client", legacy_refresh).is_ok());
     }
 
