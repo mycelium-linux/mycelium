@@ -82,6 +82,11 @@ POST /v1/token/revoke     token -> family revoked
 POST /v1/key/reload       re-lease Geode key; rotate current/previous JWKS
 ```
 
+The validate view carries the complete identity the gateway forwards to the MCP
+backend: `email`, `subject`, `issuer`, `audience`, `tenant`, `client_id`,
+`scopes`, `consent`, and expiry. `tenant` in particular is required by a backend
+with `MYCELIUM_MCP_REQUIRE_TENANT=1`; it must not be dropped from this view.
+
 All requests and responses are JSON. Plaintext tokens exist only in the HTTP
 request/response and in process memory; they are hashed before persistence.
 
