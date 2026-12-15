@@ -73,7 +73,7 @@ RELEASE_ONLY=no
 # Automatic updates are on by default for a release install and off for a
 # source build; `ask` is resolved once the install path is known. See
 # apply_update_policy.
-ENABLE_UPDATES=ask
+ENABLE_UPDATES=${MYCELIUM_ENABLE_UPDATES:-ask}
 ENROLL=ask
 VPN=ask
 VFS=ask
@@ -86,6 +86,13 @@ FRONTDOOR=ask
 TRUST_CERT=ask
 PROFILE=full
 VFS_ROLE=full
+# macOS VFS backend: auto prefers FUSE-T (user-space) and falls back to an
+# already-approved macFUSE. Explicit values never silently fall back.
+FUSE_BACKEND=${MYCELIUM_FUSE_BACKEND:-auto}
+FUSE_T_LIB=${MYCELIUM_FUSE_T_LIB:-/usr/local/lib/libfuse-t.dylib}
+FUSE_T_FRAMEWORK=${MYCELIUM_FUSE_T_FRAMEWORK:-/Library/Frameworks/fuse_t.framework/fuse_t}
+FUSE_T_DAEMON=${MYCELIUM_FUSE_T_DAEMON:-/usr/local/bin/go-nfsv4}
+MACFUSE_FS=${MYCELIUM_MACFUSE_FS:-/Library/Filesystems/macfuse.fs}
 DECLARED=
 CLAIM=
 CLAIM_FILE=
@@ -98,6 +105,8 @@ STATUS_PATH=
 APP_BUNDLE=
 APP_URL=
 MENUBAR_APP=
+LOAM=ask
+LOAM_BIN=${MYCELIUM_LOAM_BIN:-}
 SOIL_RUNTIME=
 SOIL_SOURCE=
 SPORES_SOURCE=
@@ -154,6 +163,7 @@ Components:
   --soil / --no-soil     Soil CLI/runtime and fungOS.app (default yes; no in a
                          release install, where it would need a compiler)
   --bob / --no-bob       fpl-bob build offload (default yes; no in a release install)
+  --loam / --no-loam     Loam Spore runtime CLI (default yes when a loam binary is available)
   --operator / --no-operator
                          frontdoor, skills, completions, update policy (default yes)
   --geode / --no-geode   optional geode credential broker (default no)
@@ -174,6 +184,10 @@ Profiles:
   --vfs-role full|cache  VFS mount role (default full). cache keeps writes on the
                          authority and pulls content into a local cache, which is
                          what a flash-backed node wants.
+  --fuse-backend auto|fuse-t|macfuse|none
+                         macOS VFS backend (default auto: use FUSE-T when present,
+                         otherwise an already-installed macFUSE). An explicit
+                         backend never silently falls back.
 
 Component inputs:
   --overlay CIDR         IPv6 prefix this node owns (detected when possible)
@@ -182,6 +196,7 @@ Component inputs:
   --app PATH             fungOS.app bundle to install
   --app-url URL          .zip containing fungOS.app
   --menubar-app PATH     Mycelium.app menu bar bundle (apps/macos/MyceliumMenuBar/build.sh)
+  --loam-bin PATH        prebuilt loam binary (or set MYCELIUM_LOAM_BIN)
   --soil-runtime DIR     soil-home/soil-store/soil-spore/files-serve binaries
   --spores-src DIR       Spores checkout (contains spores/)
   --terminal-host PATH   prebuilt terminal-host binary (built from the Soil checkout if omitted)
@@ -673,6 +688,18 @@ setup_node() {
     repair_peer_service
 }
 
+persist_release_keys_env() {
+    [ -n "$RELEASE_KEYS" ] || return 0
+    node_env="$MYCELIUM_HOME/node.env"
+    [ -f "$node_env" ] || return 0
+    tmp="$node_env.release-keys.$$"
+    umask 077
+    grep -v '^MYCELIUM_RELEASE_KEYS=' "$node_env" >"$tmp" || true
+    printf 'MYCELIUM_RELEASE_KEYS=%s\n' "$RELEASE_KEYS" >>"$tmp"
+    chmod 600 "$tmp"
+    mv -f "$tmp" "$node_env"
+}
+
 retire_legacy_dns_agents() {
     if [ "$DRY_RUN" = 1 ]; then
         note "would retire legacy mycelium-dns-resolver user agents"
@@ -910,6 +937,47 @@ install_launch_agent() {
     fi
 }
 
+install_launch_agent_gui() {
+    label=$1
+    program=$2
+    log_path=$3
+    home=$4
+    channel=$5
+    shift 5
+    plist="$HOME/Library/LaunchAgents/$label.plist"
+    if [ "$DRY_RUN" = 1 ]; then note "would write $plist"; return 0; fi
+    mkdir -p "$HOME/Library/LaunchAgents" "$(dirname "$log_path")"
+    {
+        printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?>'
+        printf '%s\n' '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">'
+        printf '%s\n' '<plist version="1.0"><dict>'
+        printf '<key>Label</key><string>%s</string>\n' "$(xml_escape "$label")"
+        printf '%s\n' '<key>ProgramArguments</key><array>'
+        printf '<string>%s</string>\n' "$(xml_escape "$program")"
+        for arg in "$@"; do printf '<string>%s</string>\n' "$(xml_escape "$arg")"; done
+        printf '%s\n' '</array>'
+        # GUI work stays in the logged-in user's session. KeepAlive is false so
+        # Quit stays quit; launchd still starts it once per login.
+        printf '%s\n' '<key>RunAtLoad</key><true/><key>KeepAlive</key><false/>'
+        printf '%s\n' '<key>ProcessType</key><string>Interactive</string>'
+        printf '%s\n' '<key>LimitLoadToSessionType</key><string>Aqua</string>'
+        printf '<key>ThrottleInterval</key><integer>10</integer>\n'
+        printf '%s\n' '<key>EnvironmentVariables</key><dict>'
+        printf '<key>MYCELIUM_HOME</key><string>%s</string>\n' "$(xml_escape "$home")"
+        printf '<key>MYCELIUM_CHANNEL</key><string>%s</string>\n' "$(xml_escape "$channel")"
+        printf '%s\n' '<key>MYCELIUM_NO_AUTOSTART</key><string>1</string>'
+        printf '%s\n' '</dict>'
+        printf '<key>StandardOutPath</key><string>%s</string>\n' "$(xml_escape "$log_path")"
+        printf '<key>StandardErrorPath</key><string>%s</string>\n' "$(xml_escape "$log_path")"
+        printf '%s\n' '</dict></plist>'
+    } >"$plist"
+    launchctl bootout "gui/$(id -u)/$label" >/dev/null 2>&1 || true
+    if [ "$START" = 1 ]; then
+        launchctl bootstrap "gui/$(id -u)" "$plist" || warn "could not start $label"
+    fi
+    note "installed $plist"
+}
+
 write_root_file() {
     dest=$1
     mode=$2
@@ -921,6 +989,15 @@ write_root_file() {
     run_sudo tee "$dest" >/dev/null
     root_own "$dest"
     run_sudo chmod "$mode" "$dest"
+}
+
+write_iroh_tun_config() {
+    tun=$1
+    overlay=$2
+    # --write is the persistence boundary: without it this command only prints
+    # a plan and a reboot leaves the daemon with no tunnel config.
+    "$LOCAL_BIN/mycelium" iroh-tun config --tun "$tun" --overlay "$overlay" \
+        --mtu 1280 --external true --enabled true --status "$STATUS_PATH" --write >/dev/null
 }
 
 install_vpn() {
@@ -973,8 +1050,7 @@ install_vpn() {
         /*) ;;
         *) die "--status must be an absolute path" ;;
     esac
-    if ! "$LOCAL_BIN/mycelium" iroh-tun config --tun "$tun" --overlay "$overlay" \
-        --mtu 1280 --external true --enabled true --status "$STATUS_PATH" >/dev/null; then
+    if ! write_iroh_tun_config "$tun" "$overlay"; then
         die "installed mycelium rejected the external iroh-tun config; use a checkout with the unified-install change (--source <dir>)"
     fi
 
@@ -1000,6 +1076,24 @@ set -eu
 export MYCELIUM_HOME='$MYCELIUM_HOME'
 export MYCELIUM_NO_AUTOSTART=1
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+umask 022
+[ -e '$STATUS_PATH' ] || : >'$STATUS_PATH'
+chmod 644 '$STATUS_PATH' 2>/dev/null || true
+i=0
+while [ ! -S '$MYCELIUM_HOME/myceliumd.sock' ]; do
+  i=\$((i+1))
+  [ \$i -lt 300 ] || { echo "iroh-tun: myceliumd socket did not appear" >&2; exit 1; }
+  sleep 1
+done
+# A socket is not a ready catalog. iroh-tun runs `mycelium services --json`
+# before it opens the tun; retry until that command answers, or the service
+# restart-loops on the first catalog read after boot.
+i=0
+while ! '$ROOT_LIBEXEC/mycelium' services --json >/dev/null 2>&1; do
+  i=\$((i+1))
+  [ \$i -lt 300 ] || { echo "iroh-tun: mycelium services did not become ready" >&2; exit 1; }
+  sleep 1
+done
 '$ROOT_LIBEXEC/iroh-tun' \\
   --tun '$tun' --mtu 1280 --refresh-secs 15 \\
   --secret "\$(cat '$key')" \\
@@ -1013,7 +1107,7 @@ case "$(uname -s)" in
 Darwin)
   assigned=0
   i=0
-  while [ \$i -lt 150 ]; do
+  while [ \$i -lt 600 ]; do
     if /sbin/ifconfig '$tun' >/dev/null 2>&1 \\
       && { /sbin/ifconfig '$tun' inet6 '$overlay' >/dev/null 2>&1 \\
         || /sbin/ifconfig '$tun' inet6 '$overlay' alias >/dev/null 2>&1; }; then
@@ -1028,7 +1122,7 @@ Linux)
   [ -x "\$ipbin" ] || ipbin=/sbin/ip
   assigned=0
   i=0
-  while [ \$i -lt 150 ]; do
+  while [ \$i -lt 600 ]; do
     if "\$ipbin" link show '$tun' >/dev/null 2>&1 \\
       && "\$ipbin" -6 addr replace '$overlay' dev '$tun' >/dev/null 2>&1; then
       assigned=1
@@ -1157,9 +1251,92 @@ install_geode() {
     return 1
 }
 
+# FUSE-T is the user-space macOS backend; macFUSE is the kernel-extension
+# backend. The installer may select a backend that is already installed, but it
+# never installs, approves, or forces either one. A selection is evidence about
+# the host, not authority to change its security posture.
+fuse_backend_available() {
+    case "$1" in
+        fuse-t)
+            # FUSE-T is an NFS-based user-space runtime, not a filesystem
+            # bundle. The installer writes a stable libfuse-t.dylib symlink and
+            # also leaves versioned dylibs; accept either, plus the framework
+            # or the go-nfsv4 daemon as independent evidence. Never probe for
+            # mount_fuse-t or fuse-t.fs: FUSE-T deliberately has neither.
+            [ -e "$FUSE_T_LIB" ] \
+                || ls "${FUSE_T_LIB%.dylib}"*.dylib >/dev/null 2>&1 \
+                || [ -e "$FUSE_T_FRAMEWORK" ] \
+                || [ -x "$FUSE_T_DAEMON" ]
+            ;;
+        macfuse)
+            [ -d "$MACFUSE_FS" ]
+            ;;
+        none)
+            return 0
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
+resolve_fuse_backend() {
+    if [ "$(uname -s)" != Darwin ]; then
+        if [ "$FUSE_BACKEND" = linux ]; then return 0; fi
+        if [ "$FUSE_BACKEND" != auto ] && [ "$FUSE_BACKEND" != none ]; then
+            die "--fuse-backend $FUSE_BACKEND is macOS-only"
+        fi
+        if [ -e /dev/fuse ]; then FUSE_BACKEND=linux; else FUSE_BACKEND=none; fi
+        return 0
+    fi
+    case "$FUSE_BACKEND" in
+        auto)
+            if fuse_backend_available fuse-t; then
+                FUSE_BACKEND=fuse-t
+            elif fuse_backend_available macfuse; then
+                FUSE_BACKEND=macfuse
+            else
+                FUSE_BACKEND=none
+            fi
+            ;;
+        fuse-t|macfuse)
+            fuse_backend_available "$FUSE_BACKEND" || return 1
+            ;;
+        none)
+            ;;
+        *)
+            die "--fuse-backend must be auto, fuse-t, macfuse, or none, not $FUSE_BACKEND"
+            ;;
+    esac
+}
+
+fuse_backend_label() {
+    case "$1" in
+        fuse-t) printf 'FUSE-T (user-space)' ;;
+        macfuse) printf 'macFUSE' ;;
+        linux) printf 'Linux FUSE' ;;
+        *) printf 'none' ;;
+    esac
+}
+
+# `mount` is the one read-only source that works on both supported macOS
+# versions. The mount point is a path this installer owns, so an exact suffix
+# match is enough; it must not be treated as a generic path prefix.
+fuse_mount_active() {
+    mount 2>/dev/null | grep -F " on $1 (" >/dev/null 2>&1
+}
+
 install_vfs() {
+    if ! resolve_fuse_backend; then
+        warn "the requested FUSE backend ($FUSE_BACKEND) is not installed; the VFS CLI is installed but the mount is skipped"
+        FUSE_BACKEND=none
+    fi
     if [ "$DRY_RUN" = 1 ]; then
-        note "would build/install fungos-vfs and its user services (role $VFS_ROLE)"
+        if [ "$(uname -s)" = Darwin ]; then
+            note "would build/install fungos-vfs and its user services (role $VFS_ROLE, FUSE backend $(fuse_backend_label "$FUSE_BACKEND"))"
+        else
+            note "would build/install fungos-vfs and its user services (role $VFS_ROLE)"
+        fi
         return 0
     fi
     vfs_bin=""
@@ -1177,8 +1354,8 @@ install_vfs() {
         fi
         say "Building fungos-vfs"
         ( cd "$src" && run cargo build --release --locked -p fungos-vfs -p fungos-vfs-unibus )
-        if { [ "$(uname -s)" = Darwin ] && [ -d /Library/Filesystems/macfuse.fs ]; } \
-            || { [ "$(uname -s)" = Linux ] && [ -e /dev/fuse ]; }; then
+        if { [ "$(uname -s)" = Darwin ] && [ "${FUSE_BACKEND:-none}" != none ]; } \
+            || { [ "$(uname -s)" = Linux ] && [ "${FUSE_BACKEND:-none}" != none ] && [ -e /dev/fuse ]; }; then
             ( cd "$src" && run cargo build --release --locked -p fungos-vfs-fuse ) || true
         fi
         vfs_bin="$src/target/release"
@@ -1188,13 +1365,18 @@ install_vfs() {
     done
     mkdir_p "$VFS_ROOT" "$VFS_MOUNT" "$HOME/.local/share/fungos/vfs"
     if [ "$(uname -s)" = Darwin ]; then
-        if [ ! -d /Library/Filesystems/macfuse.fs ]; then
-            warn "macFUSE is not installed; the VFS CLI is installed but the mount is skipped"
-        elif [ -x "$LOCAL_BIN/fungos-vfs-fuse" ]; then
+        if ! resolve_fuse_backend; then
+            warn "the requested FUSE backend ($FUSE_BACKEND) is not installed; the VFS CLI is installed but the mount is skipped"
+        elif [ "$FUSE_BACKEND" = none ]; then
+            warn "neither FUSE-T nor macFUSE is installed; the VFS CLI is installed but the mount is skipped"
+        elif [ ! -x "$LOCAL_BIN/fungos-vfs-fuse" ]; then
+            warn "fungos-vfs-fuse is unavailable; the mount service is skipped"
+        elif fuse_mount_active "$VFS_MOUNT"; then
+            warn "$VFS_MOUNT is already mounted; leaving the active mount and its backend untouched"
+        else
+            note "using FUSE backend: $(fuse_backend_label "$FUSE_BACKEND")"
             install_launch_agent dev.fungos.vfs-fuse "$LOCAL_BIN/fungos-vfs-fuse" "$HOME/Library/Logs/fungOS/fuse.log" \
                 --root "$VFS_ROOT" --mount "$VFS_MOUNT" --role "$VFS_ROLE"
-        else
-            warn "fungos-vfs-fuse is unavailable; the mount service is skipped"
         fi
         if [ -n "$VFS_CONFIG" ] && [ -f "$VFS_CONFIG" ] && [ -x "$LOCAL_BIN/fungos-vfs-provider" ]; then
             install_launch_agent dev.fungos.vfs-content "$LOCAL_BIN/fungos-vfs-provider" "$HOME/Library/Logs/fungOS/content.log" \
@@ -1205,7 +1387,9 @@ install_vfs() {
             warn "fungos-vfs-provider is unavailable; the content service is skipped"
         fi
     else
-        if [ ! -e /dev/fuse ]; then
+        if [ "$FUSE_BACKEND" = none ]; then
+            warn "the FUSE mount is disabled; the VFS CLI is installed but the mount is skipped"
+        elif [ ! -e /dev/fuse ]; then
             warn "/dev/fuse is unavailable; the VFS CLI is installed but the mount is skipped"
         elif [ -x "$LOCAL_BIN/fungos-vfs-fuse" ]; then
             install_user_unit fungos-vfs-fuse "$LOCAL_BIN/fungos-vfs-fuse" \
@@ -1439,6 +1623,66 @@ install_terminal_host() {
     note "installed terminal-host"
 }
 
+install_macos_tray() {
+    [ "$(uname -s)" = Darwin ] || return 0
+    if [ "$CHANNEL" = canary ]; then
+        label=dev.fpl.mycelium-canary-menubar
+        app_name="Mycelium Canary.app"
+        log_path=$HOME/Library/Logs/Mycelium/canary-menubar.log
+        candidates=("$ROOT/dist/macos/lanes/Mycelium Canary.app" "$HOME/Applications/Mycelium Canary.app")
+    else
+        label=dev.fpl.mycelium-menubar
+        app_name="Mycelium.app"
+        log_path=$HOME/Library/Logs/Mycelium/menubar.log
+        candidates=("$ROOT/dist/macos/Mycelium.app" "$HOME/Applications/Mycelium.app")
+    fi
+    app_src=$MENUBAR_APP
+    if [ -z "$app_src" ] || [ ! -d "$app_src/Contents" ]; then
+        for candidate in "${candidates[@]}"; do
+            if [ -d "$candidate/Contents" ]; then app_src=$candidate; break; fi
+        done
+    fi
+    if [ -z "$app_src" ] || [ ! -d "$app_src/Contents" ]; then
+        warn "no tray bundle for the $CHANNEL channel; pass --menubar-app or build dist/macos/$app_name"
+        return 0
+    fi
+    app_dest=$HOME/Applications/$app_name
+    if [ "$DRY_RUN" = 1 ]; then
+        note "would install $app_dest and $label LaunchAgent (channel $CHANNEL)"
+        return 0
+    fi
+    mkdir_p "$HOME/Applications"
+    if [ "$app_src" != "$app_dest" ]; then
+        if [ -e "$app_dest" ]; then mv "$app_dest" "$app_dest.pre-$TS"; fi
+        cp -R "$app_src" "$app_dest"
+    fi
+    chmod 755 "$app_dest/Contents/MacOS/Mycelium" 2>/dev/null || true
+    xattr -dr com.apple.quarantine "$app_dest" 2>/dev/null || true
+    install_launch_agent_gui "$label" "$app_dest/Contents/MacOS/Mycelium" \
+        "$log_path" "$MYCELIUM_HOME" "$CHANNEL"
+    note "installed $app_dest ($CHANNEL tray)"
+}
+
+install_loam() {
+    if [ "$DRY_RUN" = 1 ]; then
+        note "would install the Loam CLI when a prebuilt loam binary is available"
+        return 0
+    fi
+    src=
+    for candidate in "$LOAM_BIN" "$BIN_SRC/loam"; do
+        [ -n "$candidate" ] || continue
+        if [ -x "$candidate" ]; then src=$candidate; break; fi
+    done
+    if [ -n "$src" ]; then
+        install_atomic "$src" "$LOCAL_BIN/loam"
+        note "installed $LOCAL_BIN/loam"
+    elif [ -x "$LOCAL_BIN/loam" ]; then
+        note "Loam already installed at $LOCAL_BIN/loam"
+    else
+        warn "no Loam binary in the release or --loam-bin; Loam stays unavailable"
+    fi
+}
+
 install_soil() {
     if [ "$DRY_RUN" = 1 ]; then
         install_soil_spores
@@ -1507,47 +1751,8 @@ install_soil() {
             warn "fungOS.app not found; pass --app PATH or --app-url URL"
         fi
 
-        # The menu bar app is a separate bundle: it is per-user, needs no
-        # root, and is the status/toggle surface that opens the web UI for
-        # everything deeper.
-        menubar_src=$MENUBAR_APP
-        if [ -z "$menubar_src" ] || [ ! -d "$menubar_src/Contents" ]; then
-            for candidate in "$ROOT/dist/macos/Mycelium.app" "$HOME/Applications/Mycelium.app"; do
-                if [ -d "$candidate/Contents" ]; then menubar_src=$candidate; break; fi
-            done
-        fi
-        if [ -n "$menubar_src" ] && [ -d "$menubar_src/Contents" ]; then
-            menubar_dest=$HOME/Applications/Mycelium.app
-            mkdir_p "$HOME/Applications"
-            if [ "$menubar_src" != "$menubar_dest" ]; then
-                if [ -e "$menubar_dest" ]; then
-                    mv "$menubar_dest" "$menubar_dest.pre-$TS"
-                fi
-                cp -R "$menubar_src" "$menubar_dest"
-            fi
-            chmod 755 "$menubar_dest/Contents/MacOS/Mycelium" 2>/dev/null || true
-            xattr -dr com.apple.quarantine "$menubar_dest" 2>/dev/null || true
-            menubar_plist=$HOME/Library/LaunchAgents/dev.fpl.mycelium-menubar.plist
-            if [ "$DRY_RUN" = 1 ]; then
-                note "would write $menubar_plist"
-            else
-                mkdir -p "$HOME/Library/LaunchAgents"
-                cat >"$menubar_plist" <<MENUBAR
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-    <key>Label</key><string>dev.fpl.mycelium-menubar</string>
-    <key>ProgramArguments</key><array><string>$menubar_dest/Contents/MacOS/Mycelium</string></array>
-    <key>RunAtLoad</key><true/>
-    <key>KeepAlive</key><false/>
-    <key>ProcessType</key><string>Interactive</string>
-</dict></plist>
-MENUBAR
-                launchctl bootout "gui/$(id -u)/dev.fpl.mycelium-menubar" >/dev/null 2>&1 || true
-                launchctl bootstrap "gui/$(id -u)" "$menubar_plist" >/dev/null 2>&1 || true
-            fi
-            note "installed $menubar_dest (menu bar)"
-        fi
+        # The tray is a separate channel-aware component. install_soil() must
+        # not write a GUI LaunchAgent or decide the channel's app identity.
     elif [ -n "$APP_BUNDLE" ] || [ -n "$APP_URL" ]; then
         note "fungOS.app is a macOS bundle; skipping it on $(uname -s)"
     fi
@@ -1998,6 +2203,8 @@ parse_args() {
             --no-soil) SOIL=no; declared SOIL; shift ;;
             --bob) BOB=yes; declared BOB; shift ;;
             --no-bob) BOB=no; declared BOB; shift ;;
+            --loam) LOAM=yes; declared LOAM; shift ;;
+            --no-loam) LOAM=no; declared LOAM; shift ;;
             --operator) OPERATOR=yes; declared OPERATOR; shift ;;
             --no-operator) OPERATOR=no; declared OPERATOR; shift ;;
             --geode) GEODE=yes; declared GEODE; shift ;;
@@ -2008,6 +2215,14 @@ parse_args() {
             --no-frontdoor) FRONTDOOR=no; declared FRONTDOOR; shift ;;
             --profile) [ $# -ge 2 ] || die "--profile needs a name"; PROFILE=$2; shift 2 ;;
             --vfs-role) [ $# -ge 2 ] || die "--vfs-role needs full or cache"; VFS_ROLE=$2; declared VFS_ROLE; shift 2 ;;
+            --fuse-backend)
+                [ $# -ge 2 ] || die "--fuse-backend needs auto, fuse-t, macfuse, or none"
+                FUSE_BACKEND=$2
+                case "$FUSE_BACKEND" in
+                    auto|fuse-t|macfuse|none) ;;
+                    *) die "--fuse-backend must be auto, fuse-t, macfuse, or none, not $FUSE_BACKEND" ;;
+                esac
+                shift 2 ;;
             --trust-cert) TRUST_CERT=yes; shift ;;
             --no-trust-cert) TRUST_CERT=no; shift ;;
             --local-frontdoor|--local-gateway) LOCAL_FRONTDOOR=1; shift ;;
@@ -2027,6 +2242,7 @@ parse_args() {
             --app) [ $# -ge 2 ] || die "--app needs a bundle path"; APP_BUNDLE=$2; shift 2 ;;
             --app-url) [ $# -ge 2 ] || die "--app-url needs a URL"; APP_URL=$2; shift 2 ;;
             --menubar-app) [ $# -ge 2 ] || die "--menubar-app needs a bundle path"; MENUBAR_APP=$2; shift 2 ;;
+            --loam-bin) [ $# -ge 2 ] || die "--loam-bin needs a path"; LOAM_BIN=$2; shift 2 ;;
             --soil-runtime) [ $# -ge 2 ] || die "--soil-runtime needs a directory"; SOIL_RUNTIME=$2; shift 2 ;;
             --spores-src) [ $# -ge 2 ] || die "--spores-src needs a directory"; SPORES_SOURCE=$2; shift 2 ;;
             --terminal-host) [ $# -ge 2 ] || die "--terminal-host needs a path"; TERMINAL_HOST_BIN=$2; shift 2 ;;
@@ -2079,11 +2295,10 @@ preflight() {
 # --no-enable-updates override the default either way.
 resolve_updates_default() {
     [ "$ENABLE_UPDATES" = ask ] || return 0
-    if [ -n "$RELEASE_VERSION" ]; then
-        ENABLE_UPDATES=yes
-    else
-        ENABLE_UPDATES=no
-    fi
+    # Automatic OTA is an explicit policy choice, not a release-install
+    # side effect. A release install still runs without an updater unless the
+    # owner passes --enable-updates (or MYCELIUM_ENABLE_UPDATES=yes).
+    ENABLE_UPDATES=no
 }
 
 # Where this host gets releases from, and which keys may sign them. Only a
@@ -2093,7 +2308,8 @@ write_release_source() {
     [ -n "$RELEASE_VERSION" ] || return 0
     if [ -z "$RELEASE_KEYS" ]; then
         if [ "$ENABLE_UPDATES" = yes ]; then
-            warn "no release key pinned; automatic updates cannot verify a download (pass --release-key HEX)"
+            warn "no release key pinned; automatic updates disabled (pass --release-key HEX or set MYCELIUM_RELEASE_KEYS)"
+            ENABLE_UPDATES=no
         fi
         return 0
     fi
@@ -2141,6 +2357,10 @@ apply_update_policy() {
         return 0
     fi
     if [ "$ENABLE_UPDATES" = yes ]; then
+        if [ ! -f "$MYCELIUM_HOME/release-source.json" ]; then
+            warn "automatic updates need a verified release source; policy not enabled"
+            return 0
+        fi
         set -- update policy enable
         if [ -n "$RELEASE_CHANNEL" ]; then set -- "$@" --channel "$RELEASE_CHANNEL"; fi
         set -- "$@" --write
@@ -2252,6 +2472,7 @@ main() {
     choose VFS "$LOCAL_COMPONENT_DEFAULT" "Install the content VFS (fungos-vfs + FUSE/LaunchAgent)?"
     choose SOIL "$LOCAL_COMPONENT_DEFAULT" "Install Soil and fungOS.app?"
     choose BOB "$LOCAL_COMPONENT_DEFAULT" "Install build offload (fpl-bob + sccache)?"
+    choose LOAM yes "Install the Loam Spore runtime CLI?"
     choose OPERATOR yes "Configure the operator surface (skills, completions, update policy)?"
     choose FRONTDOOR yes "Install the loopback frontdoor and its ingress services?"
     choose GEODE no "Install the optional geode credential broker?"
@@ -2269,6 +2490,8 @@ main() {
         install_mycelium
         install_canary_launcher
         run_component canary install_canary_service
+        if [ "$LOAM" = yes ]; then run_component loam install_loam; fi
+        run_component tray install_macos_tray
         say "Canary install complete"
         note "run it as: mycelium-canary doctor"
         return 0
@@ -2278,6 +2501,7 @@ main() {
     install_mycelium
     write_release_source
     setup_node
+    persist_release_keys_env
     apply_update_policy
     if [ "$VPN" = yes ]; then run_component vpn install_vpn; fi
     if [ "$DNS" = yes ]; then run_component dns install_dns; fi
@@ -2287,6 +2511,8 @@ main() {
     if [ "$VFS" = yes ]; then run_component vfs install_vfs; fi
     if [ "$SOIL" = yes ]; then run_component soil install_soil; fi
     if [ "$BOB" = yes ]; then run_component bob install_bob; fi
+    if [ "$LOAM" = yes ]; then run_component loam install_loam; fi
+    run_component tray install_macos_tray
     final_check
 }
 

@@ -474,6 +474,14 @@ pub(crate) fn repair_peer_service(
     }
     let mut environment = std::fs::read_to_string(home.join("node.env"))
         .map_err(|error| format!("read node environment: {error}"))?;
+    if !environment
+        .lines()
+        .any(|line| line.starts_with("MYCELIUM_HOME="))
+    {
+        environment.push_str(&format!("MYCELIUM_HOME={}\n", home.display()));
+        std::fs::write(home.join("node.env"), &environment)
+            .map_err(|error| format!("add canonical home to node env: {error}"))?;
+    }
     if let Some(site) = site_override {
         validate_label("site", site).map_err(|error| error.to_string())?;
         environment = replace_environment_value(&environment, "MYCELIUM_SITE", site)?;
@@ -554,6 +562,21 @@ fn replace_environment_value(source: &str, name: &str, value: &str) -> Result<St
     Ok(lines.join("\n"))
 }
 
+fn openrc_available() -> bool {
+    cfg!(target_os = "linux")
+        && !Path::new("/run/systemd/system").exists()
+        && (Path::new("/sbin/openrc-run").is_file()
+            || Path::new("/sbin/rc-service").is_file()
+            || Path::new("/sbin/rc-update").is_file())
+}
+
+fn openrc_unit(home: &Path) -> Result<String, ClientError> {
+    let home = display(home)?;
+    Ok(format!(
+        "#!/sbin/openrc-run\nname=\"mycelium\"\ndescription=\"Mycelium peer\"\ncommand=\"{home}/bin/mycelium\"\ncommand_args=\"_serve\"\ncommand_background=\"yes\"\npidfile=\"/run/mycelium/myceliumd.pid\"\noutput_log=\"{home}/daemon.log\"\nerror_log=\"{home}/daemon.log\"\ndepend() {{\n  need net\n  after localmount\n}}\nstart_pre() {{\n  checkpath --directory --mode 0755 /run/mycelium\n  set -a\n  . \"{home}/node.env\"\n  set +a\n}}\n"
+    ))
+}
+
 fn write_peer_service(
     home: &Path,
     site: &str,
@@ -578,6 +601,28 @@ fn write_peer_service(
             .map_err(|error| format!("determine user id: {error}"))?;
         if !output.status.success() || String::from_utf8_lossy(&output.stdout).trim() != "0" {
             return Err("--system-service requires root".into());
+        }
+        if openrc_available() {
+            if Path::new("/etc/init.d/fungos-mycelium").is_file() {
+                return Err(
+                    "legacy /etc/init.d/fungos-mycelium exists and owns the socket; retire or migrate it through the overlay owner before installing canonical mycelium OpenRC"
+                        .into(),
+                );
+            }
+            let path = PathBuf::from("/etc/init.d/mycelium");
+            std::fs::write(&path, openrc_unit(home).map_err(|error| error.to_string())?)
+                .map_err(|error| format!("write OpenRC service: {error}"))?;
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+                .map_err(|error| format!("chmod OpenRC service: {error}"))?;
+            let status = Command::new("rc-update")
+                .args(["add", "mycelium", "default"])
+                .status()
+                .map_err(|error| format!("run rc-update: {error}"))?;
+            if !status.success() {
+                return Err("rc-update add mycelium default failed".into());
+            }
+            return Ok(path);
         }
         let path = PathBuf::from("/etc/systemd/system/mycelium.service");
         std::fs::write(
@@ -639,6 +684,12 @@ fn managed_peer_service_running(system_service: bool) -> bool {
                 .next()
                 .is_some_and(|pid| pid != "-")
     } else if cfg!(target_os = "linux") {
+        if openrc_available() {
+            return Command::new("rc-service")
+                .args(["mycelium", "status"])
+                .status()
+                .is_ok_and(|status| status.success());
+        }
         let mut command = Command::new("systemctl");
         if !system_service {
             command.arg("--user");
@@ -665,6 +716,12 @@ fn stop_peer_service(system_service: bool) {
             .args(["bootout", &format!("{domain}/dev.fpl.mycelium")])
             .status();
     } else if cfg!(target_os = "linux") {
+        if openrc_available() {
+            let _ = Command::new("rc-service")
+                .args(["mycelium", "stop"])
+                .status();
+            return;
+        }
         let mut command = Command::new("systemctl");
         if !system_service {
             command.arg("--user");
@@ -723,6 +780,14 @@ fn start_peer_service(service: &Path, home: &Path, system_service: bool) -> Resu
             .map_err(|error| format!("start launch agent: {error}"))?;
         if !status.success() {
             return Err(format!("launchctl bootstrap exited with {status}"));
+        }
+    } else if openrc_available() {
+        let status = Command::new("rc-service")
+            .args(["mycelium", "restart"])
+            .status()
+            .map_err(|error| format!("run rc-service: {error}"))?;
+        if !status.success() {
+            return Err("rc-service mycelium restart failed".into());
         }
     } else {
         for args in systemd_start_commands(system_service) {
@@ -1160,6 +1225,15 @@ mod tests {
             0o600
         );
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn openrc_unit_uses_canonical_binary_and_env() {
+        let text = openrc_unit(Path::new("/var/lib/mycelium")).unwrap();
+        assert!(text.contains("command=\"/var/lib/mycelium/bin/mycelium\""));
+        assert!(text.contains("command_args=\"_serve\""));
+        assert!(text.contains(". \"/var/lib/mycelium/node.env\""));
+        assert!(text.contains("rc-update") == false);
     }
 
     #[test]

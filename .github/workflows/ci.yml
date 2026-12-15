@@ -41,3 +41,6 @@ jobs:
         run: scripts/test-install-defaults.sh
       - name: Test uninstall
         run: scripts/test-uninstall.sh
+      - name: Test macOS launchd fixtures
+        run: scripts/test-macos-launchd-fixtures.sh
+
