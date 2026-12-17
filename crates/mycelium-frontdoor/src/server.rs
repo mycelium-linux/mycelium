@@ -783,10 +783,18 @@ fn target_authorization(
             return Ok(Some(credential));
         }
         if !target.configured {
-            return Err(format!(
-                "{} is a discovered peer but route `{}` has no remote_token_env or remote_token_file",
-                target.base, route.name
-            ));
+            // A discovered peer may only receive a credential the operator
+            // configured for remote use. A credential-free request carries
+            // nothing to leak, so it can reach a public/SSO-cookie service
+            // discovered from a fresh lease without a per-node static route.
+            // As soon as the caller presents a credential, fail closed unless
+            // this route has an explicit remote credential.
+            if caller.is_some() {
+                return Err(format!(
+                    "{} is a discovered peer but route `{}` has no remote_token_env or remote_token_file",
+                    target.base, route.name
+                ));
+            }
         }
     }
     Ok(caller.map(str::to_owned))
@@ -1294,6 +1302,103 @@ mod tests {
     }
 
     #[test]
+    fn catalog_routes_converge_update_and_preserve_static_overrides() {
+        let lease = |endpoint: &str, expires_at: u64| {
+            json!({
+                "schema_version": 1,
+                "service_id": "service/node-a/hysteresis/hysteresis",
+                "observed_at": 100,
+                "expires_at": expires_at,
+                "provenance": {
+                    "provider": "mycelium-application-owner-lease",
+                    "observer": "node-a"
+                },
+                "confidence": "strong",
+                "value": {
+                    "kind": "hysteresis",
+                    "names": ["hysteresis.myc"],
+                    "endpoints": [endpoint],
+                    "attributes": {"node_id": "node-a"}
+                }
+            })
+        };
+        let index = |observation: serde_json::Value| {
+            let catalog = json!({"schema_version": 1, "observations": [observation]});
+            ServiceIndex::from_catalog("node-b", &catalog, 150).unwrap()
+        };
+        let static_route = || Route {
+            name: "operator-pinned".into(),
+            hosts: vec!["hysteresis.myc".into()],
+            upstreams: vec!["http://127.0.0.1:8898".into()],
+            service_kind: None,
+            service_proxy: None,
+            remote_token_env: None,
+            remote_token_file: None,
+            priority: 10,
+            require_client_cert: false,
+        };
+
+        let published = index(lease("https://agora-one.tail5ba253.ts.net:8444", 200));
+        assert!(published.hosts().contains_key("hysteresis.myc"));
+        let target = targets_for(
+            &Route {
+                name: "catalog:hysteresis".into(),
+                hosts: vec!["hysteresis.myc".into()],
+                upstreams: Vec::new(),
+                service_kind: Some("hysteresis".into()),
+                service_proxy: None,
+                remote_token_env: None,
+                remote_token_file: None,
+                priority: 0,
+                require_client_cert: false,
+            },
+            &published,
+        );
+        assert_eq!(
+            target.first().map(|target| target.base.as_str()),
+            Some("https://agora-one.tail5ba253.ts.net:8444/")
+        );
+
+        let mut table = RouteTable::new(Vec::new(), None);
+        table.set_discovered(&published);
+        let derived = table.select("hysteresis.myc").expect("derived route");
+        assert_eq!(derived.name, "catalog:hysteresis");
+
+        // Update: same name, new reachable endpoint; old endpoint withdrawn.
+        let updated = index(lease("https://agora-two.tail5ba253.ts.net:8444", 200));
+        table.set_discovered(&updated);
+        let targets = targets_for(table.select("hysteresis.myc").as_ref().unwrap(), &updated);
+        assert_eq!(
+            targets.first().map(|target| target.base.as_str()),
+            Some("https://agora-two.tail5ba253.ts.net:8444/")
+        );
+
+        // Expiry/withdrawal removes the derived route but never an operator override.
+        let expired = index(lease("https://agora-two.tail5ba253.ts.net:8444", 120));
+        assert!(expired.hosts().is_empty());
+        table.set_discovered(&expired);
+        assert!(table.select("hysteresis.myc").is_none());
+        let mut overridden = RouteTable::new(vec![static_route()], None);
+        overridden.set_discovered(&updated);
+        assert_eq!(table_derived_count(&overridden), 0);
+        assert_eq!(
+            overridden.select("hysteresis.myc").map(|route| route.name),
+            Some("operator-pinned".into())
+        );
+
+        // Reconnect full snapshot restores the catalog route.
+        table.set_discovered(&published);
+        assert_eq!(
+            table.select("hysteresis.myc").map(|route| route.name),
+            Some("catalog:hysteresis".into())
+        );
+    }
+
+    fn table_derived_count(table: &RouteTable) -> usize {
+        table.total_routes() - table.routes().len()
+    }
+
+    #[test]
     fn a_discovered_peer_never_receives_the_callers_credential() {
         let route = route(&["https://ai.fpl.dev"], Some("ai"));
         let caller = Some("Bearer local-only");
@@ -1321,6 +1426,13 @@ mod tests {
         assert!(
             target_authorization(&route, &target("http://10.0.0.5:8122", true, false), caller)
                 .is_err()
+        );
+        // No caller credential means nothing can leak to the discovered peer;
+        // credential-free/SSO-cookie apps can use catalog-derived routes.
+        assert_eq!(
+            target_authorization(&route, &target("http://10.0.0.5:8122", true, false), None)
+                .unwrap(),
+            None
         );
     }
 

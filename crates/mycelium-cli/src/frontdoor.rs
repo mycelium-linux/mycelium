@@ -9,9 +9,10 @@ use rcgen::{
 };
 use serde_json::{json, Value};
 use std::{
+    collections::BTreeSet,
     fs,
     io::{Read, Write},
-    net::{SocketAddr, TcpStream},
+    net::{IpAddr, SocketAddr, TcpStream},
     path::{Path, PathBuf},
     process::Command,
     time::Duration,
@@ -1454,18 +1455,85 @@ fn certificate_names(route_hosts: &[String]) -> Vec<String> {
     names
 }
 
-/// Every name the frontdoor may serve: configured routes plus names claimed by
-/// the service catalog. Derived names are not in `routes.json`, so reading only
-/// that file is what left `deadwax.myc` and `hue.myc` outside the SAN.
+/// Every name the frontdoor may serve: configured operator routes plus fresh
+/// names claimed by the same authenticated catalog DNS and dynamic discovery
+/// consume. Expired, invalid, unowned or withdrawn leases are excluded; a
+/// daemon/catalog failure keeps the local owner projection and the existing
+/// leaf names so a transient read failure cannot strip a working SAN.
 fn certificate_hosts(paths: &Paths) -> Vec<String> {
     let mut hosts = route_hosts(&paths.routes);
-    hosts.extend(catalog_hosts(&paths.home));
+    match catalog_hosts(&paths.home) {
+        Some(names) => hosts.extend(names),
+        None => {
+            hosts.extend(local_catalog_hosts(&paths.home, unix_now()));
+            hosts.extend(
+                certificate_sans(&paths.cert)
+                    .into_iter()
+                    .filter(|name| !name.contains('*') && name.parse::<IpAddr>().is_err()),
+            );
+        }
+    }
     hosts.sort();
     hosts.dedup();
     hosts
 }
 
-fn catalog_hosts(home: &Path) -> Vec<String> {
+/// Read the full merged catalog from the daemon (same source as DNS and the
+/// frontdoor's dynamic discovery). `None` means the daemon read failed, so the
+/// caller can use its bounded local/last-known-good fallback.
+fn catalog_hosts(home: &Path) -> Option<Vec<String>> {
+    let catalog = daemon_catalog(home)?;
+    Some(catalog_names_from_value(&catalog, unix_now()))
+}
+
+fn daemon_catalog(home: &Path) -> Option<Value> {
+    let routes = read_routes(&home.join("frontdoor/routes.json")).ok();
+    let configured = routes
+        .as_ref()
+        .and_then(|value| value.get("mycelium_bin"))
+        .and_then(Value::as_str)
+        .map(PathBuf::from);
+    let binary = configured.filter(|path| path.is_file()).or_else(|| {
+        let installed = home.join("bin/mycelium");
+        installed.is_file().then_some(installed)
+    })?;
+    let output = Command::new(binary)
+        .args(["services", "--json"])
+        .env("MYCELIUM_HOME", home)
+        .output()
+        .ok()?;
+    if !output.status.success() || output.stdout.len() > 16 * 1024 * 1024 {
+        return None;
+    }
+    serde_json::from_slice(&output.stdout).ok()
+}
+
+/// Names from a catalog must pass the shared freshness/ownership/conflict rule
+/// in `mycelium-dns-policy`, so DNS and TLS cannot disagree about a lease.
+fn catalog_names_from_value(catalog: &Value, now: u64) -> Vec<String> {
+    let Ok(catalog) =
+        serde_json::from_value::<fpl_resource_observation::ServiceCatalog>(catalog.clone())
+    else {
+        return Vec::new();
+    };
+    match mycelium_dns_policy::service_names::claimed_services(&catalog, now) {
+        Ok(claims) => claims
+            .into_iter()
+            .flat_map(|claim| claim.names)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect(),
+        // Ambiguous or unreadable ownership fails closed: no dynamic SANs are
+        // added (or retained on an intentional renewal) until resolved.
+        Err(_) => Vec::new(),
+    }
+}
+
+/// Local owner lease projection used when the daemon is temporarily
+/// unavailable or has not scanned a just-published lease. This runs the same
+/// `local_services` + `services::project` code as the daemon so raw labels are
+/// composed with the installed zone suffix and aliases.
+fn local_catalog_hosts(home: &Path, now: u64) -> Vec<String> {
     let path = home.join("application-services.json");
     let Ok(bytes) = fs::read(&path) else {
         return Vec::new();
@@ -1473,18 +1541,32 @@ fn catalog_hosts(home: &Path) -> Vec<String> {
     let Ok(document) = serde_json::from_slice::<Value>(&bytes) else {
         return Vec::new();
     };
-    document["observations"]
+    let Some(node) = document["observations"]
         .as_array()
         .into_iter()
         .flatten()
-        .flat_map(|observation| {
-            observation["value"]["names"]
-                .as_array()
-                .into_iter()
-                .flatten()
-        })
-        .filter_map(Value::as_str)
-        .map(str::to_owned)
+        .find_map(|observation| observation["provenance"]["observer"].as_str())
+    else {
+        return Vec::new();
+    };
+    let Ok(observations) = myceliumd::local_services::observe_file(&path, node, now) else {
+        return Vec::new();
+    };
+    let mut topology = mycelium_core::Topology::default();
+    topology.observe_all(observations);
+    let naming = match mycelium_dns_policy::settings::load_active(&home.join("dns")) {
+        Ok(policy) => Some(policy.unwrap_or_default()),
+        Err(_) => None,
+    };
+    let catalog = myceliumd::services::project_with_naming(&topology, naming.as_ref());
+    let Ok(claims) = mycelium_dns_policy::service_names::claimed_services(&catalog, now) else {
+        return Vec::new();
+    };
+    claims
+        .into_iter()
+        .flat_map(|claim| claim.names)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
         .collect()
 }
 
@@ -1499,17 +1581,17 @@ fn verification_names(hosts: &[String]) -> Vec<String> {
     names
 }
 
-fn certificate_covers(cert: &Path, names: &[String]) -> bool {
+fn certificate_sans(cert: &Path) -> Vec<String> {
     let output = Command::new("openssl")
         .args(["x509", "-in"])
         .arg(cert)
         .args(["-noout", "-ext", "subjectAltName"])
         .output();
     let Ok(output) = output else {
-        return false;
+        return Vec::new();
     };
     if !output.status.success() {
-        return false;
+        return Vec::new();
     }
     let text = String::from_utf8_lossy(&output.stdout);
     let mut sans = text
@@ -1525,6 +1607,11 @@ fn certificate_covers(cert: &Path, names: &[String]) -> bool {
         .collect::<Vec<_>>();
     sans.sort();
     sans.dedup();
+    sans
+}
+
+fn certificate_covers(cert: &Path, names: &[String]) -> bool {
+    let sans = certificate_sans(cert);
     names
         .iter()
         .all(|name| sans.iter().any(|pattern| hostname_matches(pattern, name)))
@@ -2863,9 +2950,30 @@ mod tests {
         let home = temporary_dir("catalog-hosts");
         let dir = home.join("frontdoor");
         fs::create_dir_all(&dir).unwrap();
+        let now = unix_now();
+        let lease = |kind: &str, label: &str| {
+            json!({
+                "schema_version": 1,
+                "service_id": format!("service/node/application/{kind}"),
+                "observed_at": now.saturating_sub(10),
+                "expires_at": now + 100,
+                "provenance": {"provider": "soil-spore", "observer": "node"},
+                "confidence": "strong",
+                "value": {
+                    "kind": kind,
+                    "names": [label],
+                    "endpoints": ["http://127.0.0.1:9000"],
+                    "attributes": {"node_id": "node"}
+                }
+            })
+        };
         fs::write(
             home.join("application-services.json"),
-            r#"{"observations":[{"value":{"names":["deadwax.myc","hue.myc"]}}]}"#,
+            serde_json::to_vec(&json!({
+                "schema_version": 1,
+                "observations": [lease("deadwax", "deadwax"), lease("hue", "hue")]
+            }))
+            .unwrap(),
         )
         .unwrap();
         fs::write(
@@ -2876,9 +2984,112 @@ mod tests {
         let paths = Paths::discover(&home);
         let hosts = certificate_hosts(&paths);
         for expected in ["home.myc", "deadwax.myc", "hue.myc"] {
-            assert!(hosts.contains(&expected.to_owned()), "{expected} missing");
+            assert!(
+                hosts.contains(&expected.to_owned()),
+                "{expected} missing: {hosts:?}"
+            );
         }
         fs::remove_dir_all(home).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn daemon_catalog_names_are_used_for_tls_san() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = temporary_dir("daemon-catalog-hosts");
+        let dir = home.join("frontdoor");
+        let bin_dir = home.join("bin");
+        fs::create_dir_all(&dir).unwrap();
+        fs::create_dir_all(&bin_dir).unwrap();
+        let now = unix_now();
+        let catalog = json!({
+            "schema_version": 1,
+            "observations": [{
+                "schema_version": 1,
+                "service_id": "service/node-a/hysteresis/hysteresis",
+                "observed_at": now.saturating_sub(10),
+                "expires_at": now + 100,
+                "provenance": {
+                    "provider": "mycelium-application-owner-lease",
+                    "observer": "node-a"
+                },
+                "confidence": "strong",
+                "value": {
+                    "kind": "hysteresis",
+                    "names": ["hysteresis.myc"],
+                    "endpoints": ["https://agora-one.tail5ba253.ts.net:8444"],
+                    "attributes": {"node_id": "node-a"}
+                }
+            }]
+        });
+        let binary = bin_dir.join("mycelium");
+        fs::write(
+            &binary,
+            format!(
+                "#!/bin/sh\n[ \"$1\" = services ] && [ \"$2\" = --json ] || exit 2\ncat <<'JSON'\n{}\nJSON\n",
+                catalog
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
+        // Raw local labels must not become invalid SANs when the daemon catalog is authoritative.
+        fs::write(
+            home.join("application-services.json"),
+            r#"{"observations":[{"value":{"names":["deadwax.myc"]}}]}"#,
+        )
+        .unwrap();
+        fs::write(
+            dir.join("routes.json"),
+            r#"{"routes":[{"name":"home","hosts":["home.myc"]}]}"#,
+        )
+        .unwrap();
+        let paths = Paths::discover(&home);
+        let hosts = certificate_hosts(&paths);
+        assert!(hosts.contains(&"hysteresis.myc".to_owned()), "{hosts:?}");
+        assert!(hosts.contains(&"home.myc".to_owned()), "{hosts:?}");
+        assert!(!hosts.contains(&"deadwax.myc".to_owned()), "{hosts:?}");
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn catalog_names_fail_closed_on_expiry_ownership_and_conflicts() {
+        let now = 1_000;
+        let observation = |id: &str, provider: &str, node: &str, expires: u64, name: &str| {
+            json!({
+                "schema_version": 1,
+                "service_id": format!("service/{id}"),
+                "observed_at": 900,
+                "expires_at": expires,
+                "provenance": {"provider": provider, "observer": node},
+                "confidence": "strong",
+                "value": {
+                    "kind": "hysteresis",
+                    "names": [name],
+                    "endpoints": ["https://agora-one.tail5ba253.ts.net:8444"],
+                    "attributes": {"node_id": node}
+                }
+            })
+        };
+        let fresh = json!({
+            "schema_version": 1,
+            "observations": [
+                observation("a", "mycelium-application-owner-lease", "a", 1200, "hysteresis.myc"),
+                observation("b", "mycelium-application-owner-lease", "b", 999, "expired.myc"),
+                observation("c", "mdns", "c", 1200, "unowned.myc")
+            ]
+        });
+        assert_eq!(
+            catalog_names_from_value(&fresh, now),
+            vec!["hysteresis.myc"]
+        );
+        let conflict = json!({
+            "schema_version": 1,
+            "observations": [
+                observation("a1", "mycelium-application-owner-lease", "a", 1200, "hysteresis.myc"),
+                observation("a2", "mycelium-application-owner-lease", "a", 1200, "hysteresis.myc")
+            ]
+        });
+        assert!(catalog_names_from_value(&conflict, now).is_empty());
     }
 
     #[test]

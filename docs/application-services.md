@@ -100,3 +100,22 @@ Tests cover bounds, credentials, identity, expiry, duplicate IDs, name labels an
 conflicts, topology round-trip and service projection. An ignored interop test consumes an actual Unibus-exported
 document via `FPL_TEST_OWNER_CATALOG_FILE`; it requires that fixture explicitly and
 does not add a Unibus dependency to Mycelium.
+
+## Frontdoor routes, DNS and TLS
+
+The stored catalog is the single naming authority: `mycelium services --json`
+applies freshness, owner provenance, duplicates and the zone's suffix/alias
+policy once, and DNS plus Frontdoor both consume that projection. Frontdoor
+derives a route for every unclaimed fresh service name and withdraws it when the
+lease expires, is withdrawn or fails validation; explicit `routes.json` entries
+remain operator overrides and are never displaced by discovery. A discovered
+remote route may be used for a credential-free request (for example an app that
+uses SSO cookies), but a caller credential is only forwarded when the route has
+an explicit remote credential configured; otherwise the route fails closed.
+
+`mycelium frontdoor renew` computes the leaf SAN from the same full fresh catalog
+(plus explicit route hosts), not raw local lease labels. If the catalog cannot be
+read it falls back to the local owner projection and the existing leaf DNS names
+so a transient failure keeps last-known-good coverage; expiry and withdrawal are
+removed on the next successful reconciliation. The existing local CA is reused,
+and a route-side or TLS failure never bypasses certificate validation.
