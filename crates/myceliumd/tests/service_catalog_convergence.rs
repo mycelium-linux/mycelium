@@ -134,3 +134,96 @@ fn publish_update_withdraw_reconnect_and_rollback_converge_both_nodes() {
     assert_eq!(node_b.len(), 64);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn service_only_on_agora_relocates_and_fails_over_for_remote_clients() {
+    let root = temp_dir("placement");
+    let path_a = root.join("a/application-services.json");
+    let path_b = root.join("b/application-services.json");
+    let node_a = "a".repeat(64);
+    let node_b = "b".repeat(64);
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let policy = Policy {
+        suffix: "myc".into(),
+        ..Policy::default()
+    };
+    let project = |observations: Vec<mycelium_core::Observation>| {
+        let mut topology = mycelium_core::Topology::default();
+        topology.observe_all(observations);
+        let wire = serde_json::to_vec(&topology).unwrap();
+        let received: mycelium_core::Topology = serde_json::from_slice(&wire).unwrap();
+        services::project_with_naming(&received, Some(&policy))
+    };
+    let publisher_a = Publisher::at(&path_a, &node_a);
+    let publisher_b = Publisher::at(&path_b, &node_b);
+    let lease = |endpoint: &str| {
+        Lease::new("hysteresis")
+            .label("hysteresis")
+            .endpoint(endpoint)
+            .ttl(240)
+    };
+
+    // Hysteresis runs only on Agora; Neo is a thin client with no local workload.
+    publisher_a
+        .publish(&lease("https://agora-one.tail5ba253.ts.net:8444"))
+        .unwrap();
+    let catalog = snapshot_catalog(&path_a, &node_a, now);
+    let claims = claimed_services(&catalog, now).unwrap();
+    assert_eq!(claims.len(), 1);
+    assert_eq!(claims[0].names, vec!["hysteresis.myc"]);
+    assert_eq!(claims[0].node, node_a);
+    // Studio receives the same catalog snapshot and sees the remote placement.
+    let studio_view = snapshot_catalog(&path_a, &node_a, now);
+    assert_eq!(
+        claimed_services(&studio_view, now).unwrap()[0].names,
+        vec!["hysteresis.myc"]
+    );
+
+    // Add a second replica placement on another node: same hostname, two
+    // healthy candidates, no client route edit.
+    publisher_b
+        .publish(&lease("https://pris.tail5ba253.ts.net:8444"))
+        .unwrap();
+    let obs_a = local_services::observe_file(&path_a, &node_a, now).unwrap();
+    let obs_b = local_services::observe_file(&path_b, &node_b, now).unwrap();
+    let replica_catalog = project(obs_a.into_iter().chain(obs_b).collect());
+    let replicas = claimed_services(&replica_catalog, now).unwrap();
+    assert_eq!(replicas.len(), 2);
+    assert!(replicas
+        .iter()
+        .all(|claim| claim.names == vec!["hysteresis.myc"]));
+
+    // Withdraw Agora: clients converge to Pris placement without changing name.
+    publisher_a.withdraw("hysteresis").unwrap();
+    let remaining = project(local_services::observe_file(&path_b, &node_b, now).unwrap());
+    let claims = claimed_services(&remaining, now).unwrap();
+    assert_eq!(claims.len(), 1);
+    assert_eq!(claims[0].names, vec!["hysteresis.myc"]);
+    assert_eq!(claims[0].node, node_b);
+    assert!(claims[0]
+        .endpoints
+        .contains("https://pris.tail5ba253.ts.net:8444"));
+
+    // Withdraw all placements: fail closed, no client name remains.
+    publisher_b.withdraw("hysteresis").unwrap();
+    assert!(local_services::observe_file(&path_a, &node_a, now)
+        .unwrap()
+        .is_empty());
+    assert!(local_services::observe_file(&path_b, &node_b, now)
+        .unwrap()
+        .is_empty());
+
+    // Reconnect with full snapshots restores the current placement.
+    publisher_b
+        .publish(&lease("https://pris.tail5ba253.ts.net:8444"))
+        .unwrap();
+    let reconnected = project(local_services::observe_file(&path_b, &node_b, now).unwrap());
+    assert_eq!(
+        claimed_services(&reconnected, now).unwrap()[0].names,
+        vec!["hysteresis.myc"]
+    );
+    let _ = std::fs::remove_dir_all(root);
+}

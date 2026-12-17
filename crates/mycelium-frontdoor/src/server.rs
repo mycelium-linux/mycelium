@@ -1394,6 +1394,111 @@ mod tests {
         );
     }
 
+    #[test]
+    fn placement_is_independent_of_client_and_replicas_fail_over() {
+        let lease = |node: &str, endpoint: &str| {
+            json!({
+                "schema_version": 1,
+                "service_id": format!("service/{node}/hysteresis/hysteresis"),
+                "observed_at": 100,
+                "expires_at": 200,
+                "provenance": {
+                    "provider": "mycelium-application-owner-lease",
+                    "observer": node
+                },
+                "confidence": "strong",
+                "value": {
+                    "kind": "hysteresis",
+                    "names": ["hysteresis.myc"],
+                    "endpoints": [endpoint],
+                    "attributes": {"node_id": node, "healthz": "/health"}
+                }
+            })
+        };
+        let catalog = json!({
+            "schema_version": 1,
+            "observations": [
+                lease("agora", "https://agora-one.tail5ba253.ts.net:8444"),
+                lease("pris", "https://pris.tail5ba253.ts.net:8444")
+            ]
+        });
+        let derived = || Route {
+            name: "catalog:hysteresis".into(),
+            hosts: vec!["hysteresis.myc".into()],
+            upstreams: Vec::new(),
+            service_kind: Some("hysteresis".into()),
+            service_proxy: None,
+            remote_token_env: None,
+            remote_token_file: None,
+            priority: 0,
+            require_client_cert: false,
+        };
+
+        // Neo is a thin client: no local Hysteresis placement, both remote
+        // healthy replicas are discoverable under the same hostname.
+        let neo = ServiceIndex::from_catalog("neo", &catalog, 150).unwrap();
+        assert_eq!(
+            neo.hosts().get("hysteresis.myc").map(String::as_str),
+            Some("hysteresis")
+        );
+        let neo_targets = targets_for(&derived(), &neo);
+        assert_eq!(neo_targets.len(), 2);
+        assert!(neo_targets.iter().all(|target| target.remote));
+        let mut table = RouteTable::new(Vec::new(), None);
+        table.set_discovered(&neo);
+        assert_eq!(
+            table.select("hysteresis.myc").map(|route| route.name),
+            Some("catalog:hysteresis".into())
+        );
+
+        // On a node hosting a replica, local placement is preferred while the
+        // remote replica remains a failover candidate.
+        let agora = ServiceIndex::from_catalog("agora", &catalog, 150).unwrap();
+        let agora_targets = targets_for(&derived(), &agora);
+        assert_eq!(agora_targets.len(), 2);
+        assert!(!agora_targets[0].remote);
+        assert_eq!(
+            agora_targets[0].base.as_str(),
+            "https://agora-one.tail5ba253.ts.net:8444/"
+        );
+        assert!(agora_targets[1].remote);
+
+        // Relocate/withdraw one placement: clients keep the same route name and
+        // converge on the remaining replica with no client edit.
+        let relocated = json!({
+            "schema_version": 1,
+            "observations": [lease("pris", "https://pris.tail5ba253.ts.net:8444")]
+        });
+        let neo_relocated = ServiceIndex::from_catalog("neo", &relocated, 150).unwrap();
+        table.set_discovered(&neo_relocated);
+        let targets = targets_for(
+            table.select("hysteresis.myc").as_ref().unwrap(),
+            &neo_relocated,
+        );
+        assert_eq!(targets.len(), 1);
+        assert_eq!(
+            targets[0].base.as_str(),
+            "https://pris.tail5ba253.ts.net:8444/"
+        );
+
+        // Withdraw the last placement: route disappears on all clients.
+        let empty = ServiceIndex::from_catalog(
+            "neo",
+            &json!({"schema_version": 1, "observations": []}),
+            150,
+        )
+        .unwrap();
+        table.set_discovered(&empty);
+        assert!(table.select("hysteresis.myc").is_none());
+
+        // Reconnect full snapshot restores the current placement fleet-wide.
+        table.set_discovered(&neo);
+        assert_eq!(
+            table.select("hysteresis.myc").map(|route| route.name),
+            Some("catalog:hysteresis".into())
+        );
+    }
+
     fn table_derived_count(table: &RouteTable) -> usize {
         table.total_routes() - table.routes().len()
     }

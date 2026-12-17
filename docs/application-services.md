@@ -103,6 +103,15 @@ does not add a Unibus dependency to Mycelium.
 
 ## Frontdoor routes, DNS and TLS
 
+Placement and ingress are separate planes. Mycelium placement decides which
+devices/Loam runtimes host a service; the catalog lease only publishes the
+current placement(s). Every enrolled authorized Frontdoor and DNS resolver
+discovers those placements fleet-wide and routes the same hostname to them even
+when the service does not run locally (a thin client never needs the workload
+deployed to it). Local healthy placements are preferred where present, multiple
+replicas share a name for failover, and relocating or withdrawing placement
+converges clients without client route edits.
+
 The stored catalog is the single naming authority: `mycelium services --json`
 applies freshness, owner provenance, duplicates and the zone's suffix/alias
 policy once, and DNS plus Frontdoor both consume that projection. Frontdoor
