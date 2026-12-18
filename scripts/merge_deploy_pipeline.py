@@ -114,15 +114,20 @@ def sign_package(key: Ed25519PrivateKey, name: str, version: str, channel: str,
     return {**unsigned, "signature": signature}
 
 
+
+def _sorted_value(value: Any) -> Any:
+    """Match serde_json::Value's deterministic BTreeMap key ordering."""
+    if isinstance(value, dict):
+        return {k: _sorted_value(value[k]) for k in sorted(value)}
+    if isinstance(value, list):
+        return [_sorted_value(v) for v in value]
+    return value
+
 def sign_desired_record(key: Ed25519PrivateKey, record: dict[str, Any]) -> dict[str, Any]:
     signer = key.public_key().public_bytes(serialization.Encoding.Raw,
                                            serialization.PublicFormat.Raw).hex()
-    unsigned = dict(record)
-    unsigned["signer"] = signer
-    unsigned["signature"] = ""
-    canonical = json.dumps(unsigned, separators=(",", ":"), ensure_ascii=False).encode()
-    unsigned["signature"] = key.sign(canonical).hex()
-    # Preserve canonical field order expected by the Rust verifier.
+    # Rust's UnsignedRecord excludes the signature field and serializes fields
+    # in this exact order with compact separators.
     order = [
         "schema", "device", "package", "channel", "version", "target",
         "artifact_digest", "artifact_size", "manifest", "source_repo", "source_ref",
@@ -130,7 +135,20 @@ def sign_desired_record(key: Ed25519PrivateKey, record: dict[str, Any]) -> dict[
         "ownership", "rollback_digest", "canary", "cohort", "provenance", "signer",
         "signature",
     ]
-    return {k: unsigned[k] for k in order if k in unsigned}
+    unsigned = {k: record[k] for k in order if k in record and k != "signature"}
+    unsigned["provenance"] = _sorted_value(unsigned.get("provenance", {}))
+    if isinstance(unsigned.get("service"), dict):
+        svc = dict(unsigned["service"])
+        if isinstance(svc.get("readiness"), dict) and isinstance(svc["readiness"].get("expect"), dict):
+            ready = dict(svc["readiness"])
+            ready["expect"] = _sorted_value(ready["expect"])
+            svc["readiness"] = ready
+        unsigned["service"] = svc
+    unsigned["signer"] = signer
+    canonical = json.dumps(unsigned, separators=(",", ":"), ensure_ascii=False).encode()
+    signed = dict(unsigned)
+    signed["signature"] = key.sign(canonical).hex()
+    return {k: signed[k] for k in order if k in signed}
 
 
 class Receipts:
