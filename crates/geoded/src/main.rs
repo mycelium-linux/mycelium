@@ -28,7 +28,7 @@ use anyhow::{bail, ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use geode::{FileBackend, GeodeRef, NewCredential, Purpose, SecretBytes, Store};
 use geode_connectors::{
-    ConnectorBroker, ConnectorContext, ConnectorStatus, FplAuthClient, GitHubAdapter,
+    ConnectorBroker, ConnectorStatus, DelegationVerifier, FplAuthClient, GitHubAdapter,
 };
 use rand_core::{OsRng, RngCore};
 use serde::{Deserialize, Serialize};
@@ -44,13 +44,13 @@ enum Request {
         ttl_ms: u64,
     },
     ConnectorStatus {
-        context: ConnectorContext,
+        delegation: String,
     },
     ConnectorList {
-        context: ConnectorContext,
+        delegation: String,
     },
     ConnectorInvoke {
-        context: ConnectorContext,
+        delegation: String,
         provider: String,
         operation: String,
         #[serde(default)]
@@ -68,6 +68,17 @@ struct ConnectorConfigFile {
     credential_client_secret_env: String,
     #[serde(default = "default_github_api_url")]
     github_api_url: String,
+    /// Trusted gateway issuer expected in the signed delegation `iss` claim.
+    delegation_issuer: String,
+    /// Audience expected in the signed delegation `aud` claim.
+    delegation_audience: String,
+    /// Geode reference to the shared HMAC verification secret. The secret is
+    /// leased from the canonical store at startup; it is never read from a
+    /// caller-authored file or plain configuration.
+    delegation_secret_ref: String,
+    delegation_secret_purpose: String,
+    #[serde(default = "default_delegation_max_ttl")]
+    delegation_max_ttl_secs: u64,
 }
 
 fn default_secret_env() -> String {
@@ -78,7 +89,11 @@ fn default_github_api_url() -> String {
     "https://api.github.com".into()
 }
 
-fn build_connectors(path: &Path) -> Result<ConnectorBroker> {
+fn default_delegation_max_ttl() -> u64 {
+    300
+}
+
+fn build_connectors(path: &Path, store: &Store<FileBackend>) -> Result<ConnectorBroker> {
     let text = std::fs::read_to_string(path)
         .with_context(|| format!("read connector config {}", path.display()))?;
     let config: ConnectorConfigFile = serde_json::from_str(&text)
@@ -95,8 +110,28 @@ fn build_connectors(path: &Path) -> Result<ConnectorBroker> {
             config.credential_client_secret_env
         );
     }
+    let delegation_ref = GeodeRef::parse(&config.delegation_secret_ref)
+        .context("parsing connector delegation secret reference")?;
+    let delegation_purpose = Purpose::parse(&config.delegation_secret_purpose)
+        .context("parsing connector delegation secret purpose")?;
+    let lease = store
+        .lease(
+            &delegation_ref,
+            &delegation_purpose,
+            Duration::from_secs(60),
+        )
+        .context("leasing connector delegation verification secret from geode store")?;
+    let delegation_secret = SecretBytes::from(lease.expose()?.to_vec());
+    let verifier = DelegationVerifier::new(
+        delegation_secret,
+        config.delegation_issuer,
+        config.delegation_audience,
+        config.delegation_max_ttl_secs,
+    )
+    .map_err(|error| anyhow::anyhow!("invalid connector delegation verifier: {error}"))?;
     let source = FplAuthClient::new(config.fpl_auth_url, secret);
     Ok(ConnectorBroker::new(Box::new(source))
+        .with_delegation_verifier(verifier)
         .with_provider(Box::new(GitHubAdapter::new(config.github_api_url))))
 }
 
@@ -137,12 +172,6 @@ fn main() -> Result<()> {
     }
     let backend = FileBackend::open(&options.store, key)?;
     let store = Arc::new(Store::new(backend));
-    let connectors = options
-        .connector_config
-        .as_deref()
-        .map(build_connectors)
-        .transpose()?
-        .map(Arc::new);
     if let Some(reference) = &options.put {
         let reference = GeodeRef::parse(reference)?;
         let purpose = Purpose::parse(
@@ -162,6 +191,12 @@ fn main() -> Result<()> {
         eprintln!("geoded: stored {reference}");
         return Ok(());
     }
+    let connectors = options
+        .connector_config
+        .as_deref()
+        .map(|path| build_connectors(path, &store))
+        .transpose()?
+        .map(Arc::new);
     let listener = bind_socket(&options.socket)?;
     eprintln!(
         "geoded: listening on {} (store {}, backend {})",
@@ -232,8 +267,8 @@ fn dispatch(
 ) -> Response {
     match request {
         Request::Lease { .. } => lease(store, request),
-        Request::ConnectorStatus { context } => connector_response(connectors, |broker| {
-            let list = broker.list(&context)?;
+        Request::ConnectorStatus { delegation } => connector_response(connectors, |broker| {
+            let list = broker.list(&delegation)?;
             Ok(serde_json::json!({
                 "schema_version": geode_connectors::CONNECTOR_SCHEMA_VERSION,
                 "status": list.status.as_str(),
@@ -251,8 +286,8 @@ fn dispatch(
                 "capabilities": list.tools,
             }))
         }),
-        Request::ConnectorList { context } => connector_response(connectors, |broker| {
-            let list = broker.list(&context)?;
+        Request::ConnectorList { delegation } => connector_response(connectors, |broker| {
+            let list = broker.list(&delegation)?;
             Ok(serde_json::json!({
                 "schema_version": geode_connectors::CONNECTOR_SCHEMA_VERSION,
                 "capability_revision": geode_connectors::CONNECTOR_CAPABILITY_REVISION,
@@ -272,14 +307,14 @@ fn dispatch(
             }))
         }),
         Request::ConnectorInvoke {
-            context,
+            delegation,
             provider,
             operation,
             arguments,
             idempotency_key,
         } => connector_response(connectors, |broker| {
             let result = broker.invoke(
-                &context,
+                &delegation,
                 &provider,
                 &operation,
                 &arguments,

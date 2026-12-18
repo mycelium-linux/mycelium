@@ -1795,7 +1795,9 @@ dependencies = [
 name = "geode-connectors"
 version = "0.1.4"
 dependencies = [
+ "base64 0.22.1",
  "geode",
+ "hmac 0.12.1",
  "serde",
  "serde_json",
  "sha2 0.10.9",

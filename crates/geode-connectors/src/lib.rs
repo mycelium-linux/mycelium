@@ -11,7 +11,9 @@ use std::fmt;
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use geode::SecretBytes;
+use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -104,26 +106,19 @@ pub struct ConsentGrant {
     pub expires_at: Option<u64>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+/// Internal authorization context. It is never decoded from caller-supplied
+/// JSON: the broker constructs it only from a verified signed delegation.
+#[derive(Clone, Debug)]
 pub struct ConnectorContext {
     pub issuer: String,
     pub subject: String,
-    /// Human/service principal attribute used to address the existing FPL Auth
-    /// vault. This is not a credential and is checked with issuer+subject.
     pub principal: String,
     pub tenant: String,
-    #[serde(default)]
     pub project: Option<String>,
-    /// Caller MCP grants, e.g. `mcp:read`, `mcp:dispatch`.
-    #[serde(default)]
     pub scopes: Vec<String>,
-    /// Explicit personal/shared grants. No implicit grant is inferred.
-    #[serde(default)]
     pub grants: Vec<ConnectorGrant>,
-    /// Current explicit consent selections from the gateway/UI.
-    #[serde(default)]
+    pub grants_implicit_personal: bool,
     pub consent: Vec<ConsentGrant>,
-    #[serde(default)]
     pub connection_id: Option<String>,
 }
 
@@ -136,7 +131,7 @@ impl ConnectorContext {
         {
             return Err(ConnectorError::Typed {
                 status: ConnectorStatus::Unauthorized,
-                message: "issuer, subject, principal, and tenant are required".into(),
+                message: "delegation must carry issuer, subject, principal, and tenant".into(),
             });
         }
         Ok(())
@@ -146,12 +141,215 @@ impl ConnectorContext {
         self.scopes.iter().any(|scope| scope == required)
     }
 
-    fn matching_grant(&self, provider: &str, now: u64) -> Option<&ConnectorGrant> {
-        self.grants.iter().find(|grant| {
+    fn matching_grant(&self, provider: &str, now: u64) -> Option<ConnectorGrant> {
+        if let Some(grant) = self.grants.iter().find(|grant| {
             grant.provider == provider
                 && grant.expires_at.is_none_or(|expires| expires > now)
                 && (grant.owner_kind != "user") == (grant.kind == GrantKind::Shared)
+        }) {
+            return Some(grant.clone());
+        }
+        // Compatible default for a signed delegation that did not carry an
+        // explicit grants claim: only the authenticated principal's own personal
+        // connection can be selected. Shared grants always require the signed
+        // grants claim; an explicit empty grants claim grants nothing.
+        if self.grants_implicit_personal {
+            return Some(ConnectorGrant {
+                provider: provider.to_owned(),
+                kind: GrantKind::Personal,
+                owner_kind: "user".into(),
+                owner_id: self.principal.clone(),
+                operations: None,
+                expires_at: None,
+            });
+        }
+        None
+    }
+}
+
+/// The exact delegation format used by the Mycelium MCP OAuth gateway
+/// (`scripts/mcp-delegation.mjs`): base64url(JSON claims) + "." +
+/// base64url(HMAC-SHA256(secret, body)).
+#[derive(Clone, Debug, Deserialize)]
+struct DelegationClaims {
+    v: u32,
+    iss: String,
+    aud: String,
+    sub: String,
+    principal: String,
+    #[serde(default)]
+    issuer: Option<String>,
+    #[serde(default)]
+    tenant: Option<String>,
+    #[serde(default)]
+    project: Option<String>,
+    #[serde(default)]
+    client_id: Option<String>,
+    #[serde(default)]
+    scopes: Option<ScopesClaim>,
+    #[serde(default)]
+    consent: Option<Vec<ConsentGrant>>,
+    #[serde(default)]
+    grants: Option<Vec<ConnectorGrant>>,
+    exp: u64,
+    #[serde(default)]
+    nbf: Option<u64>,
+    #[serde(default)]
+    iat: Option<u64>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(untagged)]
+enum ScopesClaim {
+    List(Vec<String>),
+    Text(String),
+}
+
+impl ScopesClaim {
+    fn into_vec(self) -> Vec<String> {
+        match self {
+            Self::List(items) => items,
+            Self::Text(text) => text.split_ascii_whitespace().map(str::to_owned).collect(),
+        }
+    }
+}
+
+/// Broker-side verifier for short-lived signed delegations. The secret is
+/// leased from the canonical Geode store, never from a caller-authored file.
+pub struct DelegationVerifier {
+    secret: SecretBytes,
+    issuer: String,
+    audience: String,
+    max_ttl_secs: u64,
+}
+
+impl fmt::Debug for DelegationVerifier {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DelegationVerifier")
+            .field("secret", &self.secret)
+            .field("issuer", &self.issuer)
+            .field("audience", &self.audience)
+            .field("max_ttl_secs", &self.max_ttl_secs)
+            .finish()
+    }
+}
+
+impl DelegationVerifier {
+    pub fn new(
+        secret: SecretBytes,
+        issuer: impl Into<String>,
+        audience: impl Into<String>,
+        max_ttl_secs: u64,
+    ) -> Result<Self, ConnectorError> {
+        let secret_value = secret.expose();
+        if secret_value.len() < 32 {
+            return Err(ConnectorError::Invalid(
+                "delegation secret must be at least 32 bytes".into(),
+            ));
+        }
+        let issuer = issuer.into();
+        let audience = audience.into();
+        if issuer.trim().is_empty() || audience.trim().is_empty() {
+            return Err(ConnectorError::Invalid(
+                "delegation issuer and audience are required".into(),
+            ));
+        }
+        Ok(Self {
+            secret,
+            issuer,
+            audience,
+            max_ttl_secs: max_ttl_secs.max(1),
         })
+    }
+
+    pub fn verify(&self, token: &str, now: u64) -> Result<ConnectorContext, ConnectorError> {
+        let unauthorized = |message: &str| ConnectorError::Typed {
+            status: ConnectorStatus::Unauthorized,
+            message: message.to_owned(),
+        };
+        let token = token.trim();
+        let mut parts = token.split('.');
+        let (Some(body), Some(mac_b64), None) = (parts.next(), parts.next(), parts.next()) else {
+            return Err(unauthorized("delegation must be a single signed token"));
+        };
+        if body.is_empty() || mac_b64.is_empty() || body.len() > 16 * 1024 {
+            return Err(unauthorized("delegation token is malformed"));
+        }
+        let mac_bytes = URL_SAFE_NO_PAD
+            .decode(mac_b64)
+            .map_err(|_| unauthorized("delegation signature is malformed"))?;
+        let mut hmac = Hmac::<Sha256>::new_from_slice(self.secret.expose())
+            .map_err(|_| unauthorized("delegation verifier is unavailable"))?;
+        hmac.update(body.as_bytes());
+        hmac.verify_slice(&mac_bytes)
+            .map_err(|_| unauthorized("delegation signature is invalid"))?;
+        let claims_body = URL_SAFE_NO_PAD
+            .decode(body)
+            .map_err(|_| unauthorized("delegation payload is malformed"))?;
+        let claims: DelegationClaims = serde_json::from_slice(&claims_body)
+            .map_err(|_| unauthorized("delegation claims are malformed"))?;
+        if claims.v != 1 {
+            return Err(unauthorized("delegation version is not supported"));
+        }
+        if claims.iss != self.issuer {
+            return Err(unauthorized("delegation issuer is not trusted"));
+        }
+        if claims.aud != self.audience {
+            return Err(unauthorized("delegation audience is not this broker"));
+        }
+        if claims.exp <= now {
+            return Err(unauthorized("delegation has expired"));
+        }
+        if claims.exp.saturating_sub(now) > self.max_ttl_secs {
+            return Err(unauthorized("delegation lifetime exceeds broker bound"));
+        }
+        if claims.nbf.is_some_and(|nbf| nbf > now.saturating_add(60)) {
+            return Err(unauthorized("delegation is not valid yet"));
+        }
+        if claims.iat.is_some_and(|iat| iat > now.saturating_add(60)) {
+            return Err(unauthorized("delegation issue time is in the future"));
+        }
+        let issuer = claims
+            .issuer
+            .filter(|value| !value.trim().is_empty())
+            .ok_or_else(|| unauthorized("delegation is missing the SSO issuer"))?;
+        let tenant = claims
+            .tenant
+            .filter(|value| !value.trim().is_empty())
+            .ok_or_else(|| unauthorized("delegation is missing tenant"))?;
+        if claims.sub.trim().is_empty() || claims.principal.trim().is_empty() {
+            return Err(unauthorized("delegation is missing subject or principal"));
+        }
+        let grants_implicit_personal = claims.grants.is_none();
+        let grants = claims.grants.unwrap_or_default();
+        let scopes = claims.scopes.map(ScopesClaim::into_vec).unwrap_or_default();
+        let consent = claims.consent.unwrap_or_default();
+        // Validate explicit grants cannot claim a non-user owner as personal or
+        // a user owner as shared.
+        for grant in &grants {
+            let is_shared = grant.kind == GrantKind::Shared;
+            if (grant.owner_kind != "user") != is_shared
+                || grant.provider.trim().is_empty()
+                || grant.owner_id.trim().is_empty()
+            {
+                return Err(unauthorized("delegation contains an invalid grant binding"));
+            }
+        }
+        let ctx = ConnectorContext {
+            issuer,
+            subject: claims.sub,
+            principal: claims.principal,
+            tenant,
+            project: claims.project.filter(|value| !value.trim().is_empty()),
+            scopes,
+            grants,
+            grants_implicit_personal,
+            consent,
+            connection_id: None,
+        };
+        ctx.validate()?;
+        let _ = claims.client_id;
+        Ok(ctx)
     }
 }
 
@@ -769,6 +967,7 @@ pub struct ConnectorBroker {
     credentials: Box<dyn CredentialSource>,
     providers: BTreeMap<String, Box<dyn ProviderAdapter>>,
     idempotency: Mutex<BTreeMap<String, CachedResult>>,
+    delegation: Option<DelegationVerifier>,
 }
 
 impl ConnectorBroker {
@@ -777,7 +976,23 @@ impl ConnectorBroker {
             credentials,
             providers: BTreeMap::new(),
             idempotency: Mutex::new(BTreeMap::new()),
+            delegation: None,
         }
+    }
+
+    pub fn with_delegation_verifier(mut self, verifier: DelegationVerifier) -> Self {
+        self.delegation = Some(verifier);
+        self
+    }
+
+    fn verify_delegation(&self, token: &str) -> Result<ConnectorContext, ConnectorError> {
+        let Some(verifier) = &self.delegation else {
+            return Err(ConnectorError::Typed {
+                status: ConnectorStatus::Unauthorized,
+                message: "signed delegation verification is not configured".into(),
+            });
+        };
+        verifier.verify(token, Self::now())
     }
 
     pub fn with_provider(mut self, provider: Box<dyn ProviderAdapter>) -> Self {
@@ -827,9 +1042,14 @@ impl ConnectorBroker {
             .unwrap_or(0)
     }
 
-    /// Connection status/list and typed tool discovery, filtered by current
-    /// consent, explicit grant, caller scope, and connection status.
-    pub fn list(&self, ctx: &ConnectorContext) -> Result<ConnectorList, ConnectorError> {
+    /// Connection status/list and typed tool discovery from a broker-verified
+    /// signed delegation. Caller-authored context is never accepted.
+    pub fn list(&self, delegation: &str) -> Result<ConnectorList, ConnectorError> {
+        let ctx = self.verify_delegation(delegation)?;
+        self.list_ctx(&ctx)
+    }
+
+    fn list_ctx(&self, ctx: &ConnectorContext) -> Result<ConnectorList, ConnectorError> {
         ctx.validate()?;
         let now = Self::now();
         let provider = self
@@ -841,7 +1061,9 @@ impl ConnectorBroker {
         let grant = ctx.matching_grant(&provider, now);
         // Status is still queried for a missing grant so the caller gets an
         // explicit unauthorized/missing result rather than a silent empty list.
-        let mut authorization = self.credentials.status(ctx, &provider, grant, &[])?;
+        let mut authorization = self
+            .credentials
+            .status(ctx, &provider, grant.as_ref(), &[])?;
         if grant.is_none() && authorization.status == ConnectorStatus::Connected {
             authorization.status = ConnectorStatus::Unauthorized;
         }
@@ -860,7 +1082,7 @@ impl ConnectorBroker {
                 if !ctx.has_scope(&capability.required_scope) {
                     continue;
                 }
-                if !Self::grant_allows(grant, &capability, now) {
+                if !Self::grant_allows(&grant, &capability, now) {
                     continue;
                 }
                 if !Self::consent_allows(ctx, &capability, now) {
@@ -912,9 +1134,22 @@ impl ConnectorBroker {
         }
     }
 
-    /// Invoke one typed operation. Every check runs again at the invocation
-    /// boundary; a previously listed tool is never authorization by itself.
+    /// Invoke one typed operation from a broker-verified signed delegation.
+    /// Every check runs again at the invocation boundary; a previously listed
+    /// tool is never authorization by itself.
     pub fn invoke(
+        &self,
+        delegation: &str,
+        provider: &str,
+        operation: &str,
+        args: &Value,
+        idempotency_key: Option<&str>,
+    ) -> Result<InvokeResult, ConnectorError> {
+        let ctx = self.verify_delegation(delegation)?;
+        self.invoke_ctx(&ctx, provider, operation, args, idempotency_key)
+    }
+
+    fn invoke_ctx(
         &self,
         ctx: &ConnectorContext,
         provider: &str,
@@ -948,7 +1183,7 @@ impl ConnectorBroker {
                 status: ConnectorStatus::Unauthorized,
                 message: "no explicit personal/shared grant for this provider".into(),
             })?;
-        if !Self::grant_allows(grant, &capability, now) {
+        if !Self::grant_allows(&grant, &capability, now) {
             return Err(ConnectorError::Typed {
                 status: ConnectorStatus::Unauthorized,
                 message: "explicit grant does not include this operation".into(),
@@ -992,7 +1227,7 @@ impl ConnectorBroker {
         }
         let authorization =
             self.credentials
-                .authorize(ctx, provider, grant, &capability.required_oauth_scopes)?;
+                .authorize(ctx, provider, &grant, &capability.required_oauth_scopes)?;
         if authorization.status != ConnectorStatus::Connected {
             return Err(ConnectorError::from_status(
                 authorization.status,
@@ -1040,39 +1275,6 @@ impl ConnectorBroker {
             data,
             replayed: false,
         })
-    }
-}
-
-pub fn fixture_context(
-    issuer: &str,
-    subject: &str,
-    principal: &str,
-    tenant: &str,
-    provider: &str,
-    scopes: &[&str],
-) -> ConnectorContext {
-    ConnectorContext {
-        issuer: issuer.into(),
-        subject: subject.into(),
-        principal: principal.into(),
-        tenant: tenant.into(),
-        project: None,
-        scopes: scopes.iter().map(|scope| (*scope).to_owned()).collect(),
-        grants: vec![ConnectorGrant {
-            provider: provider.into(),
-            kind: GrantKind::Personal,
-            owner_kind: "user".into(),
-            owner_id: principal.into(),
-            operations: None,
-            expires_at: None,
-        }],
-        consent: vec![ConsentGrant {
-            resource: CONSENT_RESOURCE.into(),
-            operations: vec!["*".into()],
-            revision: CONNECTOR_CAPABILITY_REVISION,
-            expires_at: None,
-        }],
-        connection_id: None,
     }
 }
 
@@ -1340,6 +1542,61 @@ mod tests {
         (format!("http://{addr}"), handle)
     }
 
+    const TEST_SECRET: &str = "fixture-delegation-secret-32-bytes-minimum";
+    const TEST_ISSUER: &str = "https://gateway.example.test";
+    const TEST_AUDIENCE: &str = "https://mcp.example.test/mcp";
+
+    fn test_verifier() -> DelegationVerifier {
+        DelegationVerifier::new(
+            SecretBytes::from(TEST_SECRET),
+            TEST_ISSUER,
+            TEST_AUDIENCE,
+            120,
+        )
+        .unwrap()
+    }
+
+    fn signed(claims: Value) -> String {
+        let mut claims = claims;
+        if claims.get("v").is_none() {
+            claims["v"] = json!(1);
+        }
+        if claims.get("iss").is_none() {
+            claims["iss"] = json!(TEST_ISSUER);
+        }
+        if claims.get("aud").is_none() {
+            claims["aud"] = json!(TEST_AUDIENCE);
+        }
+        if claims.get("exp").is_none() {
+            claims["exp"] = json!(ConnectorBroker::now() + 60);
+        }
+        let body = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&claims).unwrap());
+        let mut mac = Hmac::<Sha256>::new_from_slice(TEST_SECRET.as_bytes()).unwrap();
+        mac.update(body.as_bytes());
+        let signature = URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes());
+        format!("{body}.{signature}")
+    }
+
+    fn test_claims(subject: &str, principal: &str, tenant: &str, scopes: &[&str]) -> Value {
+        json!({
+            "issuer": "https://idp.example.test",
+            "sub": subject,
+            "principal": principal,
+            "tenant": tenant,
+            "client_id": "client-a",
+            "scopes": scopes,
+            "consent": [{
+                "resource": CONSENT_RESOURCE,
+                "operations": ["*"],
+                "revision": CONNECTOR_CAPABILITY_REVISION
+            }]
+        })
+    }
+
+    fn test_token(subject: &str, principal: &str, tenant: &str, scopes: &[&str]) -> String {
+        signed(test_claims(subject, principal, tenant, scopes))
+    }
+
     fn connection(token: &str, scopes: &[&str]) -> FixtureConnection {
         FixtureConnection {
             token: token.into(),
@@ -1364,23 +1621,42 @@ mod tests {
         ]));
         let github_calls_b = Arc::new(AtomicUsize::new(0));
         let (url_b, handle_b) = fake_github("token-b", github_calls_b.clone());
-        let broker_b = ConnectorBroker::new(Box::new(source.clone())).with_github(url_b);
-        let mut ctx_b = fixture_context(
-            "https://idp.example.test",
+        let broker_b = ConnectorBroker::new(Box::new(source.clone()))
+            .with_delegation_verifier(test_verifier())
+            .with_github(url_b);
+        let wrong_grant = signed(json!({
+            "issuer": "https://idp.example.test",
+            "sub": "subject-b",
+            "principal": "bob@example.test",
+            "tenant": "tenant-b",
+            "client_id": "client-a",
+            "scopes": ["mcp:read", "mcp:dispatch"],
+            "grants": [{
+                "provider": "github",
+                "kind": "personal",
+                "owner_kind": "user",
+                "owner_id": "alice@example.test",
+                "operations": null,
+                "expires_at": null
+            }],
+            "consent": [{
+                "resource": CONSENT_RESOURCE,
+                "operations": ["*"],
+                "revision": CONNECTOR_CAPABILITY_REVISION
+            }]
+        }));
+        let denied = broker_b
+            .invoke(&wrong_grant, "github", "identity", &json!({}), None)
+            .unwrap_err();
+        assert_eq!(denied.status_name(), "unauthorized");
+        let good_token = test_token(
             "subject-b",
             "bob@example.test",
             "tenant-b",
-            "github",
             &["mcp:read", "mcp:dispatch"],
         );
-        ctx_b.grants[0].owner_id = "alice@example.test".into(); // owner mismatch is denied
-        let denied = broker_b
-            .invoke(&ctx_b, "github", "identity", &json!({}), None)
-            .unwrap_err();
-        assert_eq!(denied.status_name(), "unauthorized");
-        ctx_b.grants[0].owner_id = "bob@example.test".into();
         let result = broker_b
-            .invoke(&ctx_b, "github", "identity", &json!({}), None)
+            .invoke(&good_token, "github", "identity", &json!({}), None)
             .unwrap();
         assert_eq!(result.data["login"], "fixture-user");
         assert!(!result.data.to_string().contains("token-b"));
@@ -1388,24 +1664,31 @@ mod tests {
         let _ = handle_b;
 
         // Consent filter hides all tools without a current matching revision.
-        let mut no_consent = fixture_context(
-            "https://idp.example.test",
-            "subject-a",
-            "alice@example.test",
-            "tenant-a",
-            "github",
-            &["mcp:read"],
-        );
-        no_consent.consent.clear();
+        let no_consent = signed(json!({
+            "issuer": "https://idp.example.test",
+            "sub": "subject-a",
+            "principal": "alice@example.test",
+            "tenant": "tenant-a",
+            "client_id": "client-a",
+            "scopes": ["mcp:read"],
+            "consent": []
+        }));
         let list = broker_b.list(&no_consent).unwrap();
         assert!(list.tools.is_empty());
-        no_consent.consent = vec![ConsentGrant {
-            resource: CONSENT_RESOURCE.into(),
-            operations: vec!["github.identity".into()],
-            revision: CONNECTOR_CAPABILITY_REVISION - 1,
-            expires_at: None,
-        }];
-        assert!(broker_b.list(&no_consent).unwrap().tools.is_empty());
+        let stale_consent = signed(json!({
+            "issuer": "https://idp.example.test",
+            "sub": "subject-a",
+            "principal": "alice@example.test",
+            "tenant": "tenant-a",
+            "client_id": "client-a",
+            "scopes": ["mcp:read"],
+            "consent": [{
+                "resource": CONSENT_RESOURCE,
+                "operations": ["github.identity"],
+                "revision": CONNECTOR_CAPABILITY_REVISION - 1
+            }]
+        }));
+        assert!(broker_b.list(&stale_consent).unwrap().tools.is_empty());
     }
 
     #[test]
@@ -1417,13 +1700,13 @@ mod tests {
         )]));
         let github_calls = Arc::new(AtomicUsize::new(0));
         let (url, handle) = fake_github("token-a", github_calls.clone());
-        let _broker = ConnectorBroker::new(Box::new(source)).with_github(url);
-        let ctx = fixture_context(
-            "https://idp.example.test",
+        let _broker = ConnectorBroker::new(Box::new(source))
+            .with_delegation_verifier(test_verifier())
+            .with_github(url);
+        let token = test_token(
             "subject-a",
             "alice@example.test",
             "tenant-a",
-            "github",
             &["mcp:read", "mcp:dispatch"],
         );
         // Reading repo requires the `repo` OAuth scope; a read:user-only
@@ -1433,10 +1716,12 @@ mod tests {
             "subject-a",
             connection("token-a", &["read:user"]),
         )]));
-        let deny_broker = ConnectorBroker::new(Box::new(narrow)).with_github("http://127.0.0.1:1");
+        let deny_broker = ConnectorBroker::new(Box::new(narrow))
+            .with_delegation_verifier(test_verifier())
+            .with_github("http://127.0.0.1:1");
         let denied = deny_broker
             .invoke(
-                &ctx,
+                &token,
                 "github",
                 "repo.get",
                 &json!({"repo":"acme/sandbox"}),
@@ -1454,10 +1739,11 @@ mod tests {
             "subject-a",
             connection("token-a", &["read:user", "repo"]),
         )]))))
+        .with_delegation_verifier(test_verifier())
         .with_github(url);
         let first = broker
             .invoke(
-                &ctx,
+                &token,
                 "github",
                 "issue.create",
                 &json!({"repo":"acme/sandbox","title":"hi"}),
@@ -1468,7 +1754,7 @@ mod tests {
         assert_eq!(first.data["number"], 7);
         let second = broker
             .invoke(
-                &ctx,
+                &token,
                 "github",
                 "issue.create",
                 &json!({"repo":"acme/sandbox","title":"hi"}),
@@ -1490,30 +1776,23 @@ mod tests {
             "subject-a",
             revoked,
         )]));
-        let broker = ConnectorBroker::new(Box::new(source)).with_github("http://127.0.0.1:1");
-        let ctx = fixture_context(
-            "https://idp.example.test",
-            "subject-a",
-            "alice@example.test",
-            "tenant-a",
-            "github",
-            &["mcp:read"],
-        );
+        let broker = ConnectorBroker::new(Box::new(source))
+            .with_delegation_verifier(test_verifier())
+            .with_github("http://127.0.0.1:1");
+        let token = test_token("subject-a", "alice@example.test", "tenant-a", &["mcp:read"]);
         let err = broker
-            .invoke(&ctx, "github", "identity", &json!({}), None)
+            .invoke(&token, "github", "identity", &json!({}), None)
             .unwrap_err();
         assert_eq!(err.status(), Some(ConnectorStatus::Revoked));
 
-        let missing_ctx = fixture_context(
-            "https://idp.example.test",
+        let missing = test_token(
             "subject-missing",
             "alice@example.test",
             "tenant-a",
-            "github",
             &["mcp:read"],
         );
         let err = broker
-            .invoke(&missing_ctx, "github", "identity", &json!({}), None)
+            .invoke(&missing, "github", "identity", &json!({}), None)
             .unwrap_err();
         assert_eq!(err.status(), Some(ConnectorStatus::Missing));
     }
@@ -1540,16 +1819,28 @@ mod tests {
         );
         let (base, handle) = fpl_auth_fixture(Arc::new(Mutex::new(responses)));
         let client = FplAuthClient::new(base, "fixture-client-secret");
-        let ctx = fixture_context(
-            "https://idp.example.test",
-            "subject-a",
-            "alice@example.test",
-            "tenant-a",
-            "github",
-            &["mcp:read"],
-        );
+        let grant = ConnectorGrant {
+            provider: "github".into(),
+            kind: GrantKind::Personal,
+            owner_kind: "user".into(),
+            owner_id: "alice@example.test".into(),
+            operations: None,
+            expires_at: None,
+        };
+        let ctx = ConnectorContext {
+            issuer: "https://idp.example.test".into(),
+            subject: "subject-a".into(),
+            principal: "alice@example.test".into(),
+            tenant: "tenant-a".into(),
+            project: None,
+            scopes: vec!["mcp:read".into()],
+            grants: vec![grant.clone()],
+            grants_implicit_personal: false,
+            consent: vec![],
+            connection_id: None,
+        };
         let auth = client
-            .authorize(&ctx, "github", &ctx.grants[0], &["repo".to_owned()])
+            .authorize(&ctx, "github", &grant, &["repo".to_owned()])
             .unwrap();
         let token = auth.connected_token().unwrap();
         assert_eq!(token.expose_str().unwrap(), "gho_fixture_secret");
@@ -1559,9 +1850,77 @@ mod tests {
         let mut revoked_ctx = ctx.clone();
         revoked_ctx.subject = "subject-b".into();
         let status = client
-            .status(&revoked_ctx, "github", Some(&revoked_ctx.grants[0]), &[])
+            .status(&revoked_ctx, "github", Some(&grant), &[])
             .unwrap();
         assert_eq!(status.status, ConnectorStatus::Revoked);
         let _ = handle;
+    }
+
+    #[test]
+    fn delegation_signature_audience_issuer_expiry_and_tamper_fail_closed() {
+        let source = Arc::new(FixtureSource::new(vec![(
+            "https://idp.example.test",
+            "subject-a",
+            connection("token-a", &["read:user", "repo"]),
+        )]));
+        let broker = ConnectorBroker::new(Box::new(source))
+            .with_delegation_verifier(test_verifier())
+            .with_github("http://127.0.0.1:1");
+        let valid = test_token("subject-a", "alice@example.test", "tenant-a", &["mcp:read"]);
+        assert_eq!(
+            broker.list(&valid).unwrap().status,
+            ConnectorStatus::Connected
+        );
+
+        // Unsigned/forged token, tampered payload, wrong audience, expired token
+        // and a broker without a verifier all fail closed.
+        let wrong_secret = {
+            let body = valid.split('.').next().unwrap();
+            let mut mac =
+                Hmac::<Sha256>::new_from_slice(b"wrong-secret-32-bytes-minimum-xxxxx").unwrap();
+            mac.update(body.as_bytes());
+            format!(
+                "{body}.{}",
+                URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes())
+            )
+        };
+        assert_eq!(
+            broker.list(&wrong_secret).unwrap_err().status_name(),
+            "unauthorized"
+        );
+        let tampered = format!(
+            "{}x.{}",
+            &valid[..valid.len() / 2],
+            valid.split('.').nth(1).unwrap()
+        );
+        assert_eq!(
+            broker.list(&tampered).unwrap_err().status_name(),
+            "unauthorized"
+        );
+        let wrong_aud = signed(json!({
+            "issuer": "https://idp.example.test", "sub": "subject-a",
+            "principal": "alice@example.test", "tenant": "tenant-a",
+            "scopes": ["mcp:read"], "aud": "https://other/mcp",
+            "consent": [{"resource": CONSENT_RESOURCE, "operations": ["*"], "revision": 1}]
+        }));
+        assert_eq!(
+            broker.list(&wrong_aud).unwrap_err().status_name(),
+            "unauthorized"
+        );
+        let expired = signed(json!({
+            "issuer": "https://idp.example.test", "sub": "subject-a",
+            "principal": "alice@example.test", "tenant": "tenant-a",
+            "scopes": ["mcp:read"], "exp": ConnectorBroker::now() - 1,
+            "consent": [{"resource": CONSENT_RESOURCE, "operations": ["*"], "revision": 1}]
+        }));
+        assert_eq!(
+            broker.list(&expired).unwrap_err().status_name(),
+            "unauthorized"
+        );
+        let no_verifier = ConnectorBroker::new(Box::new(Arc::new(FixtureSource::new(vec![]))));
+        assert_eq!(
+            no_verifier.list(&valid).unwrap_err().status_name(),
+            "unauthorized"
+        );
     }
 }
