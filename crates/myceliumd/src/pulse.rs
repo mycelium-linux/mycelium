@@ -86,10 +86,13 @@ pub enum SystemAction {
     /// Expire reservations and emit bounded migration/scale-down actions from
     /// the durable reservation ledger. This is the only reservation timer.
     ReservationReconcile,
+    /// Reconcile this device's signed desired-state records through the
+    /// existing health-gated OTA activation and rollback transaction.
+    SoftwareReconcile,
 }
 
 /// System pulse config. User/desktop pulses are loaded beside this table.
-pub const SYSTEM_PULSES: [SystemPulse; 6] = [
+pub const SYSTEM_PULSES: [SystemPulse; 7] = [
     SystemPulse {
         id: "system.ssh-renewal-issuer",
         interval: Duration::from_secs(30),
@@ -106,6 +109,12 @@ pub const SYSTEM_PULSES: [SystemPulse; 6] = [
         id: "system.reservation-reconcile",
         interval: Duration::from_secs(5 * 60),
         action: SystemAction::ReservationReconcile,
+        startup: Startup::Jittered,
+    },
+    SystemPulse {
+        id: "system.software-reconcile",
+        interval: Duration::from_secs(5 * 60),
+        action: SystemAction::SoftwareReconcile,
         startup: Startup::Jittered,
     },
     SystemPulse {
@@ -215,6 +224,10 @@ pub(crate) async fn list_all() -> PulseList {
                     }
                     SystemAction::ReservationReconcile => {
                         "expire reservation leases and emit bounded drain/scale actions; never provisions paid capacity"
+                            .to_owned()
+                    }
+                    SystemAction::SoftwareReconcile => {
+                        "reconcile this device's signed desired-state records through health-gated OTA activation and rollback"
                             .to_owned()
                     }
                 },
@@ -436,6 +449,69 @@ async fn reconcile_reservation_pulse(id: &str) -> Result<(), AnyError> {
         .map_err(|error| -> AnyError { std::io::Error::other(error).into() })
 }
 
+async fn reconcile_software_pulse(id: &str) -> Result<(), AnyError> {
+    let at = now_ms();
+    let (outcome, detail) = tokio::task::spawn_blocking(move || {
+        match crate::desired_state::reconcile_local_records(true) {
+            Ok(receipts) => {
+                let ok = receipts.iter().all(|receipt| receipt.ok);
+                let summary = receipts
+                    .iter()
+                    .map(|receipt| {
+                        format!(
+                            "{}:{}->{}{}",
+                            receipt.package,
+                            receipt
+                                .previous_digest
+                                .as_deref()
+                                .map(|value| &value[..8.min(value.len())])
+                                .unwrap_or("none"),
+                            &receipt.desired_digest[..8.min(receipt.desired_digest.len())],
+                            if receipt.rolled_back {
+                                ":rolled-back"
+                            } else {
+                                ""
+                            }
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                (
+                    if ok {
+                        "ok".to_owned()
+                    } else {
+                        "failed".to_owned()
+                    },
+                    if receipts.is_empty() {
+                        "no desired-state records for this device".to_owned()
+                    } else {
+                        format!("{} record(s): {summary}", receipts.len())
+                    },
+                )
+            }
+            Err(error) => ("failed".to_owned(), error.to_string()),
+        }
+    })
+    .await?;
+    if outcome != "ok" {
+        eprintln!("myceliumd: pulse {id}: {detail}");
+    }
+    let run = PulseRun {
+        id: format!("{id}-{at}"),
+        pulse_id: id.to_owned(),
+        scheduled_at_ms: at,
+        fired_at_ms: at,
+        finished_at_ms: now_ms(),
+        outcome,
+        detail: truncate(detail),
+    };
+    store()
+        .lock()
+        .await
+        .record_run(run)
+        .map_err(|error| -> AnyError { std::io::Error::other(error).into() })
+}
+
 async fn check_certificate_pulse(
     id: &str,
     path: &Path,
@@ -619,6 +695,7 @@ pub(crate) async fn run_system(mesh: Arc<Mesh>) {
                     .await
                 }
                 SystemAction::ReservationReconcile => reconcile_reservation_pulse(pulse.id).await,
+                SystemAction::SoftwareReconcile => reconcile_software_pulse(pulse.id).await,
             };
             if let Err(error) = result {
                 eprintln!("myceliumd: pulse {}: {error}", pulse.id);
@@ -819,6 +896,17 @@ mod tests {
             .find(|pulse| pulse.action == SystemAction::ReservationReconcile)
             .expect("reservation reconciliation is scheduled");
         assert_eq!(pulse.id, "system.reservation-reconcile");
+        assert_eq!(pulse.interval, Duration::from_secs(5 * 60));
+        assert_eq!(pulse.startup, Startup::Jittered);
+    }
+
+    #[test]
+    fn software_desired_reconcile_is_a_bounded_system_pulse() {
+        let pulse = SYSTEM_PULSES
+            .iter()
+            .find(|pulse| pulse.action == SystemAction::SoftwareReconcile)
+            .expect("software desired reconcile is scheduled");
+        assert_eq!(pulse.id, "system.software-reconcile");
         assert_eq!(pulse.interval, Duration::from_secs(5 * 60));
         assert_eq!(pulse.startup, Startup::Jittered);
     }

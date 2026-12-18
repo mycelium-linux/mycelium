@@ -2075,6 +2075,9 @@ async fn software(args: &[String]) -> Result<Vec<String>, ClientError> {
     if args.first().map(String::as_str) == Some("apt") {
         return software_apt(&args[1..]);
     }
+    if args.first().map(String::as_str) == Some("desired") {
+        return software_desired(&args[1..]);
+    }
     let flags = parse_flags(args);
     let action = flags.rest.first().map(String::as_str).unwrap_or("plan");
     if action == "auto-run" {
@@ -2177,6 +2180,134 @@ async fn software(args: &[String]) -> Result<Vec<String>, ClientError> {
         ));
     }
     Ok(lines)
+}
+
+fn software_desired(args: &[String]) -> Result<Vec<String>, ClientError> {
+    let action = args.first().map(String::as_str).unwrap_or("help");
+    let mut record: Option<String> = None;
+    let mut key: Option<String> = None;
+    let mut out: Option<String> = None;
+    let mut write = false;
+    let mut dry_run = false;
+    let mut json = false;
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--record" => {
+                i += 1;
+                record = args.get(i).cloned();
+            }
+            "--signing-key" => {
+                i += 1;
+                key = args.get(i).cloned();
+            }
+            "--out" => {
+                i += 1;
+                out = args.get(i).cloned();
+            }
+            "--write" => write = true,
+            "--dry-run" => dry_run = true,
+            "--json" => json = true,
+            other => {
+                return Err(err_usage(&format!(
+                    "unknown desired-state argument `{other}`"
+                )))
+            }
+        }
+        i += 1;
+    }
+    let fail = |message: String| ClientError::Protocol(message);
+    match action {
+        "verify" => {
+            let path = record.ok_or(err_usage("software desired verify needs --record PATH"))?;
+            let record = myceliumd::desired_state::read_record(std::path::Path::new(&path))
+                .map_err(|error| fail(error.to_string()))?;
+            let digest = record
+                .record_digest()
+                .map_err(|error| fail(error.to_string()))?;
+            let value = serde_json::json!({
+                "ok": true, "device": record.device, "package": record.package,
+                "artifact_digest": record.artifact_digest, "signer": record.signer,
+                "record_digest": digest,
+            });
+            return Ok(vec![
+                serde_json::to_string_pretty(&value).unwrap_or_default()
+            ]);
+        }
+        "sign" => {
+            let path = record.ok_or(err_usage("software desired sign needs --record PATH"))?;
+            let key = key.ok_or(err_usage("software desired sign needs --signing-key PATH"))?;
+            let unsigned: myceliumd::desired_state::DesiredStateRecord =
+                serde_json::from_slice(&std::fs::read(&path).map_err(ClientError::Io)?)
+                    .map_err(|error| fail(error.to_string()))?;
+            let signing_key =
+                myceliumd::desired_state::read_signing_key(std::path::Path::new(&key))
+                    .map_err(|error| fail(error.to_string()))?;
+            let signed = unsigned
+                .sign(&signing_key)
+                .map_err(|error| fail(error.to_string()))?;
+            let target = out.unwrap_or(path);
+            let temporary = format!("{target}.tmp");
+            let mut bytes =
+                serde_json::to_vec_pretty(&signed).map_err(|error| fail(error.to_string()))?;
+            bytes.push(b'\n');
+            std::fs::write(&temporary, bytes).map_err(ClientError::Io)?;
+            std::fs::rename(&temporary, &target).map_err(ClientError::Io)?;
+            let value = serde_json::json!({"ok": true, "path": target, "signer": signed.signer});
+            return Ok(vec![
+                serde_json::to_string_pretty(&value).unwrap_or_default()
+            ]);
+        }
+        "reconcile" => {
+            if write == dry_run {
+                return Err(err_usage(
+                    "software desired reconcile requires exactly one of --write or --dry-run",
+                ));
+            }
+            let path = record.ok_or(err_usage("software desired reconcile needs --record PATH"))?;
+            let record = myceliumd::desired_state::read_record(std::path::Path::new(&path))
+                .map_err(|error| fail(error.to_string()))?;
+            let receipt = myceliumd::desired_state::reconcile_record(
+                &record,
+                write,
+                &myceliumd::artifacts_dir(),
+                &myceliumd::software_dir(),
+            );
+            if let Some(out) = out.as_deref() {
+                myceliumd::desired_state::write_receipt(&receipt, Some(std::path::Path::new(out)))
+                    .map_err(|error| fail(error.to_string()))?;
+            }
+            let value = serde_json::to_value(&receipt).map_err(|error| fail(error.to_string()))?;
+            if !receipt.ok {
+                return Err(ClientError::Protocol(value.to_string()));
+            }
+            if json || out.is_some() {
+                return Ok(vec![value.to_string()]);
+            }
+            return Ok(vec![
+                serde_json::to_string_pretty(&value).unwrap_or_default()
+            ]);
+        }
+        "reconcile-local" => {
+            if write == dry_run {
+                return Err(err_usage(
+                    "software desired reconcile-local requires exactly one of --write or --dry-run",
+                ));
+            }
+            let receipts = myceliumd::desired_state::reconcile_local_records(write)
+                .map_err(|error| fail(error.to_string()))?;
+            let value = serde_json::to_value(&receipts).map_err(|error| fail(error.to_string()))?;
+            if receipts.iter().any(|receipt| !receipt.ok) {
+                return Err(ClientError::Protocol(value.to_string()));
+            }
+            return Ok(vec![
+                serde_json::to_string_pretty(&value).unwrap_or_default()
+            ]);
+        }
+        "help" | _ => Err(err_usage(
+            "usage: mycelium software desired verify|sign|reconcile|reconcile-local ...",
+        )),
+    }
 }
 
 fn software_apt(args: &[String]) -> Result<Vec<String>, ClientError> {

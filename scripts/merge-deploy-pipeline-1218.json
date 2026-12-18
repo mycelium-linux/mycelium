@@ -1,0 +1,341 @@
+{
+  "schema": "mycelium.merge-deploy-pipeline.config.v1",
+  "gitmycd": {
+    "base_url": "http://100.80.85.86:18200",
+    "key": "/home/ajmwagar/gitmyc/key",
+    "admin": "/home/ajmwagar/gitmyc/admin"
+  },
+  "cas": {
+    "binary": "/home/ajmwagar/.local/bin/fungos-vfs",
+    "root": "/home/ajmwagar/.local/share/mycelium/pipeline/vfs",
+    "cas": "/home/ajmwagar/.local/share/fungos-vfs"
+  },
+  "artifacts_dir": "/home/ajmwagar/.mycelium/artifacts",
+  "pipeline_bin": "/home/ajmwagar/work/mycelium-convergence-1217/target/debug/mycelium",
+  "release_key": "/home/ajmwagar/.local/share/mycelium/pipeline/release-signing.key",
+  "receipts_dir": "/home/ajmwagar/artifacts/mcp-b3b76a2445b7fbf7",
+  "remote_receipts_dir": "/home/ajmwagar/artifacts/mcp-b3b76a2445b7fbf7/remote-receipts",
+  "branches": [
+    {
+      "id": "hysteresis-loam-render",
+      "package": "canvas-mobile-canary",
+      "repo": "mycelium-linux/canvas",
+      "repo_path": "/home/ajmwagar/work/hysteresis-render-loam-1217",
+      "branch": "fix/hysteresis-loam-render-1217",
+      "branch_head": "0ad20052947e1aa199616066bc9f518bdc9db10c",
+      "main_ref": "origin/master",
+      "merged_commit": "d7888253ed6281c2adbdf1dc74cc5a00f82a6c58",
+      "artifact_path": "/home/ajmwagar/artifacts/mcp-dc9c9cf7156b0797/hysteresis/canvas-mobile-canary",
+      "version": "0.1.0-hysteresis.d788825",
+      "channel": "canary",
+      "target": "x86_64-unknown-linux-gnu",
+      "tests_receipt": "/home/ajmwagar/artifacts/mcp-dc9c9cf7156b0797/hysteresis/tests-merged.log",
+      "build_log": "/home/ajmwagar/artifacts/mcp-dc9c9cf7156b0797/hysteresis/build-merged.log",
+      "builder": "coordinator acceptance build on agora-one (canvas-mobile-canary --locked)",
+      "devices": [
+        {
+          "device": "agora-one",
+          "canary": true,
+          "cohort": "canary",
+          "service": {
+            "manager": "systemd",
+            "unit": "mycelium-canary-hysteresis.service",
+            "user_manager": true,
+            "mode": "service",
+            "readiness": {
+              "kind": "tcp",
+              "address": "127.0.0.1:8898",
+              "request": "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+              "expect_prefix": "HTTP/1.1 302"
+            },
+            "timeout_secs": 15
+          },
+          "ownership": {
+            "user": "ajmwagar",
+            "group": "ajmwagar",
+            "unit_owner": "ajmwagar",
+            "artifact_owner": "ajmwagar"
+          },
+          "rollback_digest": "e1239db8b5c0c77cc2730439444ea89889a481243ddc3f1b636216d338b063fc"
+        }
+      ]
+    },
+    {
+      "id": "gitmyc-vfs-overlay",
+      "package": "gitmycd",
+      "repo": "mycelium-linux/loam",
+      "repo_path": "/home/ajmwagar/work/gitmyc-vfs-overlay-1217",
+      "branch": "feat/gitmyc-vfs-overlay-1217",
+      "branch_head": "34a8573cd71181c5320531523fd09760c0f6f70e",
+      "main_ref": "origin/main",
+      "merged_commit": "dcc7270f1e2351459e592dc1f6fd90a84844870e",
+      "artifact_path": "/home/ajmwagar/artifacts/mcp-dc9c9cf7156b0797/gitmycd/gitmycd-merged-portable",
+      "version": "0.1.0-gitmyc.dcc7270.glibc2.34",
+      "channel": "canary",
+      "target": "x86_64-unknown-linux-gnu",
+      "tests_receipt": "/home/ajmwagar/artifacts/mcp-dc9c9cf7156b0797/gitmycd/tests-merged.log",
+      "build_log": "/home/ajmwagar/artifacts/mcp-dc9c9cf7156b0797/gitmycd/build-portable.log",
+      "builder": "cargo zigbuild --release --locked --target x86_64-unknown-linux-gnu.2.35 (max GLIBC_2.34)",
+      "devices": [
+        {
+          "device": "agora-one",
+          "canary": true,
+          "cohort": "canary",
+          "service": {
+            "manager": "systemd",
+            "unit": "mycelium-canary-gitmycd.service",
+            "user_manager": true,
+            "mode": "service",
+            "readiness": {
+              "kind": "tcp",
+              "address": "127.0.0.1:46103",
+              "request": "GET /healthz HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+              "expect_prefix": "HTTP/1.1 200"
+            },
+            "timeout_secs": 15
+          },
+          "ownership": {
+            "user": "ajmwagar",
+            "group": "ajmwagar",
+            "unit_owner": "ajmwagar",
+            "artifact_owner": "ajmwagar"
+          },
+          "rollback_digest": "0efc99f107f5d6ee2a60ba7606caa0c6d3869d58c00ae47f28c297e7c05689fc"
+        },
+        {
+          "device": "pris",
+          "canary": false,
+          "cohort": "stable",
+          "service": {
+            "manager": "systemd",
+            "unit": "mycelium-canary-gitmycd.service",
+            "user_manager": false,
+            "mode": "service",
+            "readiness": {
+              "kind": "tcp",
+              "address": "127.0.0.1:54139",
+              "request": "GET /healthz HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+              "expect_prefix": "HTTP/1.1 200"
+            },
+            "timeout_secs": 15
+          },
+          "ownership": {
+            "user": "ajmwagar",
+            "group": "ajmwagar",
+            "unit_owner": "root",
+            "artifact_owner": "root"
+          },
+          "rollback_digest": "0efc99f107f5d6ee2a60ba7606caa0c6d3869d58c00ae47f28c297e7c05689fc"
+        },
+        {
+          "device": "batty",
+          "canary": false,
+          "cohort": "stable",
+          "service": {
+            "manager": "systemd",
+            "unit": "mycelium-canary-gitmycd.service",
+            "user_manager": false,
+            "mode": "service",
+            "readiness": {
+              "kind": "tcp",
+              "address": "127.0.0.1:37769",
+              "request": "GET /healthz HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+              "expect_prefix": "HTTP/1.1 200"
+            },
+            "timeout_secs": 15
+          },
+          "ownership": {
+            "user": "ajmwagar",
+            "group": "ajmwagar",
+            "unit_owner": "root",
+            "artifact_owner": "root"
+          },
+          "rollback_digest": "0efc99f107f5d6ee2a60ba7606caa0c6d3869d58c00ae47f28c297e7c05689fc"
+        }
+      ]
+    },
+    {
+      "id": "vfs-cas-stats-gc",
+      "package": "fungos-vfs",
+      "repo": "mycelium-linux/fungos-vfs",
+      "repo_path": "/home/ajmwagar/work/fungos-vfs-cas-1217",
+      "branch": "feat/vfs-cas-stats-gc-1217",
+      "branch_head": "0fbf505dea0680c2738cde52e8698a71583bff10",
+      "main_ref": "origin/main",
+      "merged_commit": "b61eaa267a93f3f37fc89c53452bc56140e678d2",
+      "artifact_path": "/home/ajmwagar/artifacts/mcp-dc9c9cf7156b0797/vfs/fungos-vfs-merged",
+      "version": "0.1.0-vfs-cas.b61eaa2",
+      "channel": "canary",
+      "target": "x86_64-unknown-linux-gnu",
+      "tests_receipt": "/home/ajmwagar/artifacts/mcp-dc9c9cf7156b0797/vfs/tests-merged.log",
+      "build_log": "/home/ajmwagar/artifacts/mcp-dc9c9cf7156b0797/vfs/build-merged.log",
+      "builder": "coordinator acceptance build on agora-one (fungos-vfs --locked)",
+      "devices": [
+        {
+          "device": "agora-one",
+          "canary": true,
+          "cohort": "canary",
+          "service": {
+            "manager": "systemd",
+            "unit": "fungos-vfs-gc.timer",
+            "user_manager": true,
+            "mode": "cli",
+            "readiness": {
+              "kind": "tcp",
+              "address": "127.0.0.1:9",
+              "request": "ping\n",
+              "expect_prefix": "pong"
+            },
+            "timeout_secs": 15
+          },
+          "ownership": {
+            "user": "ajmwagar",
+            "group": "ajmwagar",
+            "unit_owner": "ajmwagar",
+            "artifact_owner": "ajmwagar"
+          },
+          "rollback_digest": "74d53931caf8f7cc892f97b58a833cdf8ea6137222737e119ad7dde7c5dbad66"
+        }
+      ]
+    }
+  ],
+  "auxiliary": [
+    {
+      "id": "loamd-binding-fix",
+      "package": "loamd",
+      "repo": "mycelium-linux/mycelium",
+      "branch": "feat/merge-deploy-pipeline-1218",
+      "branch_head": "PIPELINE_COMMIT",
+      "merge_commit": "PIPELINE_COMMIT",
+      "code_commit": "PIPELINE_COMMIT",
+      "artifact_path": "/home/ajmwagar/.mycelium/software/loamd/current/loamd",
+      "version": "0.1.0-loamd.binding-fix",
+      "channel": "canary",
+      "target": "x86_64-unknown-linux-gnu",
+      "builder": "existing installed loamd 0.1.0-soil-smyx.3 bytes re-signed for binding-fix acceptance",
+      "reason": "same-uid Unix socket ownership check in software_service.rs; bind loamd UnixJson health for system/user service units",
+      "devices": [
+        {
+          "device": "agora-one",
+          "canary": true,
+          "cohort": "canary",
+          "service": {
+            "manager": "systemd",
+            "unit": "mycelium-canary-loamd.service",
+            "user_manager": true,
+            "mode": "service",
+            "readiness": {
+              "kind": "unix_json",
+              "path": "/home/ajmwagar/.local/share/fleet-native-ota-20261215/loamd/loamd.sock",
+              "request": {
+                "op": "ping"
+              },
+              "expect": {
+                "/ok": true,
+                "/data/pong": true
+              }
+            },
+            "timeout_secs": 15
+          },
+          "ownership": {
+            "user": "ajmwagar",
+            "group": "ajmwagar",
+            "unit_owner": "ajmwagar",
+            "artifact_owner": "ajmwagar"
+          },
+          "rollback_digest": "8bd4d6c272d5c3559e9161c69216f87606988f9333a16235c4b60635327d98c9"
+        },
+        {
+          "device": "pris",
+          "canary": false,
+          "cohort": "stable",
+          "desired_only": true,
+          "desired_only_reason": "no loamd unit installed on pris; binding fix and desired-state record emitted without SSH",
+          "service": {
+            "manager": "systemd",
+            "unit": "mycelium-canary-loamd.service",
+            "user_manager": false,
+            "mode": "service",
+            "readiness": {
+              "kind": "unix_json",
+              "path": "/home/ajmwagar/.local/share/fleet-native-ota-20261215/loamd/loamd.sock",
+              "request": {
+                "op": "ping"
+              },
+              "expect": {
+                "/ok": true,
+                "/data/pong": true
+              }
+            },
+            "timeout_secs": 15
+          },
+          "ownership": {
+            "user": "ajmwagar",
+            "group": "ajmwagar",
+            "unit_owner": "root",
+            "artifact_owner": "root"
+          },
+          "rollback_digest": "8bd4d6c272d5c3559e9161c69216f87606988f9333a16235c4b60635327d98c9"
+        },
+        {
+          "device": "batty",
+          "canary": false,
+          "cohort": "stable",
+          "desired_only": true,
+          "desired_only_reason": "no loamd unit installed on batty; binding fix and desired-state record emitted without SSH",
+          "service": {
+            "manager": "systemd",
+            "unit": "mycelium-canary-loamd.service",
+            "user_manager": false,
+            "mode": "service",
+            "readiness": {
+              "kind": "unix_json",
+              "path": "/home/ajmwagar/.local/share/fleet-native-ota-20261215/loamd/loamd.sock",
+              "request": {
+                "op": "ping"
+              },
+              "expect": {
+                "/ok": true,
+                "/data/pong": true
+              }
+            },
+            "timeout_secs": 15
+          },
+          "ownership": {
+            "user": "ajmwagar",
+            "group": "ajmwagar",
+            "unit_owner": "root",
+            "artifact_owner": "root"
+          },
+          "rollback_digest": "8bd4d6c272d5c3559e9161c69216f87606988f9333a16235c4b60635327d98c9"
+        }
+      ]
+    }
+  ],
+  "qualifications": [
+    {
+      "id": "studio-launchd-adapter",
+      "command": "cd /home/ajmwagar/work/merge-deploy-pipeline-1218 && CARGO_TARGET_DIR=/home/ajmwagar/work/mycelium-convergence-1217/target cargo test -p myceliumd software_service::tests::launchd --lib --offline",
+      "verified_live_facts": [
+        "macOS launchd bound-service adapter present from studio/master commit c74584c (PR #113)",
+        "launchd binding validation, plist exact-binary ownership, and rollback lifecycle tests pass"
+      ]
+    },
+    {
+      "id": "loamd-same-uid-socket-check",
+      "command": "cd /home/ajmwagar/work/merge-deploy-pipeline-1218 && CARGO_TARGET_DIR=/home/ajmwagar/work/mycelium-convergence-1217/target cargo test -p myceliumd software_service::tests::same_uid --lib --offline",
+      "verified_live_facts": [
+        "Linux Unix socket ownership accepts same-uid service socket in the service net namespace",
+        "root/pid 1 does not satisfy the same-uid socket check"
+      ]
+    },
+    {
+      "id": "desired-state-unit-tests",
+      "command": "cd /home/ajmwagar/work/merge-deploy-pipeline-1218 && CARGO_TARGET_DIR=/home/ajmwagar/work/mycelium-convergence-1217/target cargo test -p myceliumd desired_state::tests --lib --offline",
+      "verified_live_facts": [
+        "signed desired-state record verification and tamper detection pass",
+        "desired-state fields must match signed package manifest"
+      ]
+    }
+  ]
+}

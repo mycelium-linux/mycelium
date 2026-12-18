@@ -38,7 +38,7 @@ fn startup_timeout() -> u64 {
     10
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Readiness {
     /// Local, bounded HTTP JSON application check. The operator supplies the
@@ -464,8 +464,10 @@ impl ServiceBinding {
 
     #[cfg(target_os = "linux")]
     fn owns_listener(&self, pid: &str) -> Result<bool, Error> {
+        let mut unix_path: Option<&Path> = None;
         let inodes: Vec<String> = match &self.readiness {
             Readiness::Unix { path, .. } | Readiness::UnixJson { path, .. } => {
+                unix_path = Some(path);
                 std::fs::read_to_string(format!("/proc/{pid}/net/unix"))?
                     .lines()
                     .filter_map(|line| {
@@ -515,6 +517,22 @@ impl ServiceBinding {
                 return Ok(true);
             }
         }
+        // Some systemd/system service wrappers expose the listener through a
+        // child process or a same-uid worker rather than MainPID's own fd table.
+        // The Unix socket path must still be owned by the service's effective
+        // uid and the listener inode must exist in the service's net namespace.
+        // This is the explicit same-uid socket check: root/pid 1 or another uid
+        // can never satisfy it for a user-owned socket.
+        if let Some(path) = unix_path {
+            if !inodes.is_empty() {
+                if let Ok(metadata) = std::fs::metadata(path) {
+                    use std::os::unix::fs::MetadataExt;
+                    if metadata.uid() == process_uid(pid)? {
+                        return Ok(true);
+                    }
+                }
+            }
+        }
         Ok(false)
     }
 
@@ -522,6 +540,21 @@ impl ServiceBinding {
     fn owns_listener(&self, _pid: &str) -> Result<bool, Error> {
         Err("listener ownership inspection is not implemented on this platform".into())
     }
+}
+
+#[cfg(target_os = "linux")]
+fn process_uid(pid: &str) -> Result<u32, Error> {
+    let status = std::fs::read_to_string(format!("/proc/{pid}/status"))?;
+    for line in status.lines() {
+        if let Some(rest) = line.strip_prefix("Uid:") {
+            let effective = rest
+                .split_whitespace()
+                .nth(1)
+                .ok_or("missing effective uid")?;
+            return effective.parse::<u32>().map_err(|error| error.into());
+        }
+    }
+    Err("process status has no Uid line".into())
 }
 
 fn pid_executable(pid: &str) -> Result<PathBuf, Error> {
@@ -1229,5 +1262,33 @@ mod tests {
         assert!(
             check_launchd_plist(&wrong_label, "dev.fpl.mycelium-canary-loamd", executable).is_err()
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn same_uid_unix_socket_path_is_checked_against_service_uid() {
+        let dir = crate::test_dir("same-uid-socket");
+        let path = dir.join("loamd.sock");
+        let _listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let binding = ServiceBinding {
+            unit: "mycelium-canary-loamd.service".into(),
+            user_manager: true,
+            manager: ServiceManager::Systemd,
+            readiness: Readiness::UnixJson {
+                path: path.clone(),
+                request: serde_json::json!({"op": "ping"}),
+                expect: [("/ok".to_string(), serde_json::json!(true))]
+                    .into_iter()
+                    .collect(),
+            },
+            timeout_secs: 5,
+        };
+        assert!(binding
+            .owns_listener(&std::process::id().to_string())
+            .unwrap());
+        // pid 1 is root and must not satisfy the same-uid socket check for a
+        // user-owned socket.
+        assert!(!matches!(binding.owns_listener("1"), Ok(true)));
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
