@@ -1523,6 +1523,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "geode-connectors"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "geode",
+ "hmac 0.12.1",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror 2.0.21",
+ "ureq",
+ "zeroize",
+]
+
+[[package]]
 name = "geode-oauth"
 version = "0.1.0"
 dependencies = [
@@ -1599,6 +1615,7 @@ dependencies = [
  "anyhow",
  "base64 0.22.1",
  "geode",
+ "geode-connectors",
  "libc",
  "rand_core 0.6.4",
  "serde",
@@ -5546,6 +5563,24 @@ name = "untrusted"
 version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
+
+[[package]]
+name = "ureq"
+version = "2.12.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "02d1a66277ed75f640d608235660df48c8e3c19f3b4edb6a263315626cc3c01d"
+dependencies = [
+ "base64 0.22.1",
+ "flate2",
+ "log",
+ "once_cell",
+ "rustls",
+ "rustls-pki-types",
+ "serde",
+ "serde_json",
+ "url",
+ "webpki-roots 0.26.11",
+]
 
 [[package]]
 name = "url"
