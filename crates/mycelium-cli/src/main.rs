@@ -162,7 +162,8 @@ usage:
   mycelium frontdoor renew [--write|--dry-run] [--trust-cert] [--allow-new-ca] [--path MYCELIUM-HOME]
   mycelium frontdoor uninstall [--write|--dry-run]
   (the deprecated `mycelium gateway` alias still works)
-  mycelium doctor [--json] [--fix] [--trust-cert]
+  mycelium doctor [--json] [--fix] [--trust-cert] [--profile NAME] [--path MYCELIUM-HOME]
+  mycelium doctor --fleet [--json] [--receipts DIR] [--device NAME]... [--profile NAME]
   mycelium pair --kind access --name NAME --unix-user USER... [--role ROLE]... [--listen ADDR] [--advertise URL] [--ca PATH] [--ttl 15m] [--credential-ttl 8h]
   mycelium pair --kind peer --name NAME --site SITE --peer HOST:PORT... [--unix-user USER --role ROLE]... [--ca PATH] [--enrollment-ca DIR] [--listen ADDR] [--advertise URL] [--ttl 15m]
   mycelium invite create --kind access|peer --name NAME [--unix-user USER]... [--role ROLE]... [--site SITE] [--peer HOST:PORT]... [--ttl 15m] [--credential-ttl 8h] [--uses 1] --write
