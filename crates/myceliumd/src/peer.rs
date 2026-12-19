@@ -1110,6 +1110,31 @@ impl Mesh {
         )
     }
 
+    /// Admit the daemon's own cached artifact bytes for a signed release.
+    ///
+    /// The artifact path is derived only from the signed digest under the
+    /// daemon's content-addressed cache; callers cannot supply a filesystem
+    /// path or trust roots.
+    pub async fn admit_cached_verified_artifact(
+        &self,
+        release: &ReleaseManifest,
+        activation_epoch: crate::ActivationEpoch,
+    ) -> Result<crate::VerifiedArtifactIdentity, crate::RuntimeAdmissionError> {
+        self.admit_cached_verified_artifact_in(&crate::artifacts_dir(), release, activation_epoch)
+            .await
+    }
+
+    pub(crate) async fn admit_cached_verified_artifact_in(
+        &self,
+        artifacts_root: &std::path::Path,
+        release: &ReleaseManifest,
+        activation_epoch: crate::ActivationEpoch,
+    ) -> Result<crate::VerifiedArtifactIdentity, crate::RuntimeAdmissionError> {
+        let artifact = crate::runtime_admission::read_cached_artifact(artifacts_root, release)?;
+        self.admit_verified_artifact(release, &artifact, activation_epoch)
+            .await
+    }
+
     pub async fn publish_authority(
         &self,
         statement_path: &Path,

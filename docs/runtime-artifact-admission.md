@@ -1,7 +1,8 @@
 # Runtime artifact admission — first native contract slice
 
-Status: bounded daemon contract implemented with fixture-only tests; **sealed
-execution and Soil Records CAS wiring are specifications, not implemented
+Status: bounded daemon contract and authenticated owner-only local IPC endpoint
+implemented with fixture tests; **Loam sealed-execution wiring into a live image
+and Soil Records CAS integration remain specifications, not implemented
 claims.**
 
 ## Implemented native slice
@@ -45,15 +46,44 @@ SQLite/Records state are added or changed by this slice. Tests are fixture-only
 untrusted signers, delegated/revoked authority, malformed/tampered manifests,
 tampered artifact bytes/size, and nonzero activation epoch.
 
+## Authenticated daemon IPC endpoint
+
+`Request::RuntimeArtifactAdmit { release, activation_epoch }` is exposed on the
+existing owner-only per-user daemon Unix socket. The request carries only a
+signed `ReleaseManifest` (as a release selector) and a nonzero activation epoch;
+there is no trust-root, key, or filesystem-path field. The daemon:
+
+- checks that the connected local peer uid equals the daemon's effective uid
+  before serving the control connection, matching the existing owner-only
+  socket authority;
+- derives the artifact path only from the signed digest under the daemon's own
+  content-addressed artifact cache, with a no-follow regular-file open and the
+  128 MiB runtime bound;
+- verifies the release signature, configured authority roots/delegations or
+  legacy release keys, exact cached artifact size, and SHA-256 digest through
+  the same `verify_release_artifact` decision used by
+  `Mesh::admit_verified_artifact`;
+- returns the serialized `mycelium.verified-artifact/1` identity only after all
+  checks pass. A zero epoch, untrusted signer, missing/tampered cached artifact,
+  or absent trust roots fails closed.
+
+The crate-private Loam adapter consumes this endpoint over the owner-only Unix
+socket, verifies socket owner/mode and peer uid, parses the exact identity
+contract, checks that the identity matches the requested signed release and
+epoch, and then opens the artifact root with its own no-follow descriptor path.
+No caller-supplied trust roots, Python runtime, SQLite, or direct grants are
+introduced by this transport.
+
 ## Not yet implemented: Loam sealed execution integration
 
 `VerifiedArtifactIdentity` proves what the daemon verified; it does not seal a
 process identity. A Loam integration must preserve that distinction until the
 native execution boundary below is implemented and tested:
 
-1. Loam obtains the identity from the daemon's native boundary (or a trusted
-   sibling library call backed by the same daemon policy); it must not accept
-   trust keys from a Spore, CLI flag, or guest environment.
+1. Loam obtains the identity through the authenticated daemon IPC adapter
+   (owner-only Unix socket plus peer uid checks) backed by the same daemon
+   policy; it must not accept trust keys from a Spore, CLI flag, or guest
+   environment.
 2. Loam opens the content-addressed artifact by the signed digest using a
    no-symlink, relative-path-rejecting descriptor; it verifies the opened
    descriptor's size and digest against the identity and executes that same

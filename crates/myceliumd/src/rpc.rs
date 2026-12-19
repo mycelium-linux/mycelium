@@ -2136,6 +2136,19 @@ impl Daemon {
                     .map_err(|error| MyceliumError::Validation(error.to_string()))?,
             )
             .map_err(json_err),
+            Request::RuntimeArtifactAdmit {
+                release,
+                activation_epoch,
+            } => {
+                let epoch = crate::ActivationEpoch::new(activation_epoch)
+                    .map_err(|error| MyceliumError::Validation(error.to_string()))?;
+                let identity = self
+                    .mesh
+                    .admit_cached_verified_artifact(&release, epoch)
+                    .await
+                    .map_err(|error| MyceliumError::Validation(error.to_string()))?;
+                to_value(identity).map_err(json_err)
+            }
             Request::ReleaseList => to_value(self.mesh.releases().await).map_err(json_err),
             Request::ReleaseKeygen { path, write } => {
                 if !write {
@@ -3513,7 +3526,67 @@ pub async fn serve() -> std::io::Result<()> {
     }
 }
 
+fn same_uid(peer: u32, own: u32) -> std::io::Result<()> {
+    if peer != own {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            format!("peer uid {peer} is not this daemon's uid {own}"),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn local_peer_uid(stream: &UnixStream) -> std::io::Result<u32> {
+    use std::{mem::size_of, os::fd::AsRawFd};
+    let mut credentials: libc::ucred = unsafe { std::mem::zeroed() };
+    let mut length = size_of::<libc::ucred>() as libc::socklen_t;
+    let result = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            &mut credentials as *mut _ as *mut libc::c_void,
+            &mut length,
+        )
+    };
+    if result != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(credentials.uid)
+}
+
+#[cfg(target_os = "macos")]
+fn local_peer_uid(stream: &UnixStream) -> std::io::Result<u32> {
+    use std::os::fd::AsRawFd;
+    let mut uid: libc::uid_t = 0;
+    let mut gid: libc::gid_t = 0;
+    let result = unsafe { libc::getpeereid(stream.as_raw_fd(), &mut uid, &mut gid) };
+    if result != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(uid)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn local_peer_uid(_stream: &UnixStream) -> std::io::Result<u32> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "peer credential checks are not implemented on this Unix",
+    ))
+}
+
+fn authorize_local_peer(stream: &UnixStream) -> std::io::Result<()> {
+    let peer = local_peer_uid(stream)?;
+    let own = unsafe { libc::geteuid() };
+    same_uid(peer, own)
+}
+
 async fn handle_conn(stream: UnixStream, daemon: Arc<Daemon>) {
+    if let Err(error) = authorize_local_peer(&stream) {
+        eprintln!("myceliumd: refused unauthenticated local control connection: {error}");
+        return;
+    }
     let (r, mut w) = stream.into_split();
     let mut reader = BufReader::new(r);
     loop {
@@ -3687,6 +3760,13 @@ mod tests {
     /// starts can both see a stale socket, and then both serve and both write
     /// the same peer state.
     #[test]
+    fn local_control_authority_requires_same_uid() {
+        assert!(same_uid(501, 501).is_ok());
+        let error = same_uid(502, 501).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+    }
+
+    #[test]
     fn a_state_directory_has_one_daemon_owner() {
         let home = crate::test_dir("daemon-lock");
         let first = claim_daemon_lock(&home).unwrap();
@@ -3697,6 +3777,10 @@ mod tests {
     }
 
     fn daemon_with_fake() -> Daemon {
+        daemon_with_mesh(crate::peer::Mesh::ephemeral_for_test())
+    }
+
+    fn daemon_with_mesh(mesh: Arc<crate::peer::Mesh>) -> Daemon {
         static NEXT_FEED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         Daemon {
             inventory: Inventory::new(),
@@ -3722,7 +3806,7 @@ mod tests {
             networks: Mutex::new(BTreeMap::new()),
             network_bindings: Mutex::new(BTreeMap::new()),
             dhcp_scopes: Mutex::new(BTreeMap::new()),
-            mesh: crate::peer::Mesh::ephemeral_for_test(),
+            mesh,
         }
     }
 
@@ -4141,5 +4225,154 @@ mod tests {
         .await;
         let saved = std::fs::read_to_string(home.join("devices.json")).unwrap();
         assert!(!saved.contains("fake-1"));
+    }
+
+    #[test]
+    fn runtime_artifact_admit_rpc_contract_is_child_isolated() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "rpc::tests::runtime_artifact_admit_rpc_contract_child",
+                "--nocapture",
+            ])
+            .env("MYCELIUM_TEST_ISOLATED_HOME", "1")
+            .env("MYCELIUM_HOME", crate::test_dir("runtime-admit-home"))
+            .status()
+            .unwrap();
+        assert!(status.success(), "isolated RPC flow failed: {status:?}");
+    }
+
+    #[tokio::test]
+    async fn runtime_artifact_admit_rpc_contract_child() {
+        if std::env::var_os("MYCELIUM_TEST_ISOLATED_HOME").is_none() {
+            return;
+        }
+        use ed25519_dalek::SigningKey;
+        use mycelium_peer_protocol::{encode_hex, ReleaseManifest};
+
+        let root = SigningKey::from_bytes(&[7; 32]);
+        let root_id = encode_hex(root.verifying_key().as_bytes());
+        let artifact = b"child-isolated-runtime-artifact";
+        let release = ReleaseManifest::sign(
+            &root,
+            "0.2.31".into(),
+            "canary".into(),
+            "x86_64-unknown-linux-gnu".into(),
+            artifact,
+        )
+        .unwrap();
+        std::fs::create_dir_all(crate::artifacts_dir()).unwrap();
+        let cached = crate::artifacts_dir().join(&release.artifact_digest);
+        std::fs::write(&cached, artifact).unwrap();
+
+        let mesh = crate::peer::Mesh::ephemeral_with_trust_for_test(
+            BTreeSet::from([root_id]),
+            BTreeSet::new(),
+            BTreeSet::new(),
+        );
+        let daemon = Arc::new(daemon_with_mesh(mesh));
+
+        async fn exchange(
+            daemon: &Arc<Daemon>,
+            request: &Request,
+        ) -> (crate::protocol::Response, ()) {
+            let (client, server) = tokio::net::UnixStream::pair().unwrap();
+            let task = tokio::spawn(handle_conn(server, daemon.clone()));
+            let (r, mut w) = client.into_split();
+            let mut line = serde_json::to_string(request).unwrap();
+            line.push('\n');
+            w.write_all(line.as_bytes()).await.unwrap();
+            w.flush().await.unwrap();
+            let mut reader = BufReader::new(r);
+            let mut response = String::new();
+            reader.read_line(&mut response).await.unwrap();
+            drop(reader);
+            drop(w);
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(2), task).await;
+            (
+                serde_json::from_str::<crate::protocol::Response>(&response).unwrap(),
+                (),
+            )
+        }
+
+        let response = exchange(
+            &daemon,
+            &Request::RuntimeArtifactAdmit {
+                release: release.clone(),
+                activation_epoch: 7,
+            },
+        )
+        .await
+        .0;
+        assert!(response.ok, "{response:?}");
+        let identity = response.result.unwrap();
+        assert_eq!(identity["schema"], "mycelium.verified-artifact/1");
+        assert_eq!(identity["artifact_digest"], release.artifact_digest);
+        assert_eq!(identity["artifact_size"], artifact.len() as u64);
+        assert_eq!(identity["signer"], release.signer);
+        assert_eq!(identity["authority_source"], "root");
+        assert_eq!(identity["activation_epoch"], 7);
+        assert!(identity.get("trusted_keys").is_none());
+
+        let zero = exchange(
+            &daemon,
+            &Request::RuntimeArtifactAdmit {
+                release: release.clone(),
+                activation_epoch: 0,
+            },
+        )
+        .await
+        .0;
+        assert!(!zero.ok);
+        assert_eq!(zero.kind.as_deref(), Some("validation"));
+        assert!(zero.error.unwrap().contains("nonzero"));
+
+        let untrusted = SigningKey::from_bytes(&[8; 32]);
+        let untrusted_release = ReleaseManifest::sign(
+            &untrusted,
+            "0.2.31".into(),
+            "canary".into(),
+            "x86_64-unknown-linux-gnu".into(),
+            artifact,
+        )
+        .unwrap();
+        let unauthorized = exchange(
+            &daemon,
+            &Request::RuntimeArtifactAdmit {
+                release: untrusted_release,
+                activation_epoch: 7,
+            },
+        )
+        .await
+        .0;
+        assert!(!unauthorized.ok);
+        assert_eq!(unauthorized.kind.as_deref(), Some("validation"));
+        assert!(unauthorized.error.unwrap().contains("not authorized"));
+
+        std::fs::write(&cached, b"tampered").unwrap();
+        let tampered = exchange(
+            &daemon,
+            &Request::RuntimeArtifactAdmit {
+                release: release.clone(),
+                activation_epoch: 7,
+            },
+        )
+        .await
+        .0;
+        assert!(!tampered.ok);
+        assert_eq!(tampered.kind.as_deref(), Some("validation"));
+
+        std::fs::remove_file(&cached).unwrap();
+        let missing = exchange(
+            &daemon,
+            &Request::RuntimeArtifactAdmit {
+                release,
+                activation_epoch: 7,
+            },
+        )
+        .await
+        .0;
+        assert!(!missing.ok);
+        assert_eq!(missing.kind.as_deref(), Some("validation"));
     }
 }

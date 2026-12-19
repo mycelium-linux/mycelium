@@ -270,6 +270,12 @@ pub enum Request {
     SecurityRemediationVerify {
         digest: String,
     },
+    /// Return the daemon-verified artifact identity for a signed release whose
+    /// exact cached bytes the daemon verifies under its own trust policy.
+    RuntimeArtifactAdmit {
+        release: mycelium_peer_protocol::ReleaseManifest,
+        activation_epoch: u64,
+    },
     ReleaseList,
     ReleaseKeygen {
         path: String,
@@ -486,6 +492,50 @@ pub fn coerce_param(v: &str) -> Value {
             } else {
                 Value::Str(v.to_owned())
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn runtime_artifact_admit_wire_shape_has_no_trust_roots() {
+        let release = mycelium_peer_protocol::ReleaseManifest {
+            version: "0.2.31".into(),
+            channel: "canary".into(),
+            target: "x86_64-unknown-linux-gnu".into(),
+            protocol_version: mycelium_peer_protocol::PROTOCOL_VERSION,
+            artifact_digest: "aa".repeat(32),
+            artifact_size: 1234,
+            signer: "bb".repeat(32),
+            signature: "cc".repeat(64),
+        };
+        let request = Request::RuntimeArtifactAdmit {
+            release,
+            activation_epoch: 7,
+        };
+        let value = serde_json::to_value(&request).unwrap();
+        assert_eq!(value["method"], "runtime_artifact_admit");
+        assert_eq!(value["params"]["activation_epoch"], 7);
+        assert_eq!(
+            value["params"]["release"]["artifact_digest"],
+            "aa".repeat(32)
+        );
+        assert!(value["params"].get("trusted_keys").is_none());
+        assert!(value["params"].get("trusted_release_keys").is_none());
+        assert!(value["params"].get("authority_roots").is_none());
+        let round_trip: Request = serde_json::from_value(value).unwrap();
+        match round_trip {
+            Request::RuntimeArtifactAdmit {
+                release,
+                activation_epoch,
+            } => {
+                assert_eq!(release.artifact_digest, "aa".repeat(32));
+                assert_eq!(activation_epoch, 7);
+            }
+            other => panic!("unexpected request: {other:?}"),
         }
     }
 }

@@ -17,6 +17,9 @@
 
 use std::collections::BTreeSet;
 use std::fmt;
+use std::fs::File;
+use std::io::Read;
+use std::path::Path;
 
 use mycelium_peer_protocol::{AuthorityRecord, ReleaseManifest, PROTOCOL_VERSION};
 use serde::Serialize;
@@ -25,6 +28,10 @@ use crate::authority::{AuthorityResolver, AuthoritySource};
 
 /// Stable schema identifier for the daemon-produced verified identity.
 pub const VERIFIED_ARTIFACT_SCHEMA: &str = "mycelium.verified-artifact/1";
+
+/// Upper bound on cached artifact bytes the daemon will verify for a native
+/// runtime admission request. Matches Loam's sealed execution bound.
+pub const MAX_RUNTIME_ARTIFACT_BYTES: u64 = 128 * 1024 * 1024;
 
 /// Positive activation-generation fence bound to a verified artifact.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -126,6 +133,9 @@ pub enum RuntimeAdmissionError {
     ArtifactSizeMismatch { expected: u64, actual: u64 },
     /// Artifact bytes do not have the signed SHA-256 digest.
     ArtifactDigestMismatch { expected: String, actual: String },
+    /// The daemon could not open a bounded regular cached artifact for the
+    /// signed digest.
+    ArtifactUnavailable(String),
 }
 
 impl fmt::Display for RuntimeAdmissionError {
@@ -160,6 +170,9 @@ impl fmt::Display for RuntimeAdmissionError {
                 formatter,
                 "artifact digest {actual} does not match signed digest {expected}"
             ),
+            Self::ArtifactUnavailable(detail) => {
+                write!(formatter, "cached artifact is unavailable: {detail}")
+            }
         }
     }
 }
@@ -197,6 +210,65 @@ impl<'a> DaemonTrustPolicy<'a> {
 
 fn valid_digest(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn open_cached_artifact(path: &Path) -> std::io::Result<File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+    }
+    options.open(path)
+}
+
+/// Read the daemon's own cached artifact bytes by signed digest with a regular
+/// file check, no-follow open, and the runtime size bound.
+pub(crate) fn read_cached_artifact(
+    artifacts_root: &Path,
+    release: &ReleaseManifest,
+) -> Result<Vec<u8>, RuntimeAdmissionError> {
+    if !valid_digest(&release.artifact_digest) {
+        return Err(RuntimeAdmissionError::InvalidReleaseDigest);
+    }
+    let path = artifacts_root.join(&release.artifact_digest);
+    let file = open_cached_artifact(&path).map_err(|error| {
+        RuntimeAdmissionError::ArtifactUnavailable(format!("open cached artifact: {error}"))
+    })?;
+    let metadata = file.metadata().map_err(|error| {
+        RuntimeAdmissionError::ArtifactUnavailable(format!("stat cached artifact: {error}"))
+    })?;
+    if !metadata.is_file() {
+        return Err(RuntimeAdmissionError::ArtifactUnavailable(
+            "cached artifact is not a regular file".into(),
+        ));
+    }
+    if metadata.len() > MAX_RUNTIME_ARTIFACT_BYTES {
+        return Err(RuntimeAdmissionError::ArtifactUnavailable(format!(
+            "cached artifact size {} exceeds limit {MAX_RUNTIME_ARTIFACT_BYTES}",
+            metadata.len()
+        )));
+    }
+    if metadata.len() != release.artifact_size {
+        return Err(RuntimeAdmissionError::ArtifactSizeMismatch {
+            expected: release.artifact_size,
+            actual: metadata.len(),
+        });
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_RUNTIME_ARTIFACT_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| {
+            RuntimeAdmissionError::ArtifactUnavailable(format!("read cached artifact: {error}"))
+        })?;
+    if bytes.len() as u64 != release.artifact_size {
+        return Err(RuntimeAdmissionError::ArtifactSizeMismatch {
+            expected: release.artifact_size,
+            actual: bytes.len() as u64,
+        });
+    }
+    Ok(bytes)
 }
 
 /// Verifies a signed release and exact artifact bytes under one daemon policy.
@@ -567,6 +639,62 @@ mod tests {
             ActivationEpoch::new(0),
             Err(RuntimeAdmissionError::InvalidActivationEpoch)
         );
+    }
+
+    #[tokio::test]
+    async fn cached_artifact_admission_reuses_daemon_policy_and_bounded_cache_read() {
+        let root = key(10);
+        let artifact = b"cached-runtime-artifact-bytes";
+        let release = release(&root, artifact);
+        let epoch = ActivationEpoch::new(6).unwrap();
+        let mesh = crate::peer::Mesh::ephemeral_with_trust_for_test(
+            BTreeSet::from([id(&root)]),
+            BTreeSet::new(),
+            BTreeSet::new(),
+        );
+        let cache = crate::test_dir("runtime-artifact-cache");
+        std::fs::write(cache.join(&release.artifact_digest), artifact).unwrap();
+
+        let identity = mesh
+            .admit_cached_verified_artifact_in(&cache, &release, epoch)
+            .await
+            .unwrap();
+        assert_eq!(
+            identity.artifact_digest(),
+            mycelium_peer_protocol::sha256_hex(artifact)
+        );
+        assert_eq!(identity.activation_epoch(), epoch);
+
+        // A tampered cache file is refused before any identity is minted.
+        std::fs::write(cache.join(&release.artifact_digest), b"tampered").unwrap();
+        let error = mesh
+            .admit_cached_verified_artifact_in(&cache, &release, epoch)
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            RuntimeAdmissionError::ArtifactSizeMismatch { .. }
+                | RuntimeAdmissionError::ArtifactDigestMismatch { .. }
+        ));
+
+        // Missing cache and missing configured roots both fail closed.
+        std::fs::remove_file(cache.join(&release.artifact_digest)).unwrap();
+        let error = mesh
+            .admit_cached_verified_artifact_in(&cache, &release, epoch)
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            RuntimeAdmissionError::ArtifactUnavailable(_)
+        ));
+
+        std::fs::write(cache.join(&release.artifact_digest), artifact).unwrap();
+        let empty_mesh = crate::peer::Mesh::ephemeral_for_test();
+        let error = empty_mesh
+            .admit_cached_verified_artifact_in(&cache, &release, epoch)
+            .await
+            .unwrap_err();
+        assert_eq!(error, RuntimeAdmissionError::EmptyTrustRoots);
     }
 
     #[tokio::test]
