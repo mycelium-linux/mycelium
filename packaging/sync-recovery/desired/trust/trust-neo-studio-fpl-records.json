@@ -1,0 +1,44 @@
+{
+  "grant": {
+    "protocol_version": 1,
+    "statement": {
+      "kind": "grant",
+      "grant_id": "fpl-neo",
+      "principal": "fpl-neo",
+      "serial": 1,
+      "roles": [],
+      "scopes": [
+        "unibus-session:c359807eb23eca3ba9a8e25fca640d38f09383c64a79232c5895ed3ddb66b6fa"
+      ],
+      "unix_users": [],
+      "ssh_public_keys": [],
+      "not_before": 1796532710,
+      "not_after": 1799000000
+    },
+    "signer": "ae0cb050dd229d01cf9a7f447cf9bf78750329cf80cb1f5d56e00cfea070e989",
+    "signature": "291883ad2dca665342a1b281625d526a7cad7749c907cb8ea2e3ec5b50022869933576285540ce70a72d8d2eeb3b34256b6186b3f7d808ac7db95d0c02a80004"
+  },
+  "revocations": [],
+  "permit": {
+    "audience": "unibus:fpl-marbles",
+    "installation": "home-fpl",
+    "initiator": {
+      "producer_id": "records.neo.fpl",
+      "key_binding": "iroh:090479a0581cf594b874b7bd439160db3ff31096d75fa631b28914e0551e51fe",
+      "candidates": []
+    },
+    "responder": {
+      "producer_id": "records.studio.fpl",
+      "key_binding": "iroh:755192bded2cee5e54616eec0acaa37d5c63d4cde1a7b0647a49021f98c030bb",
+      "candidates": []
+    },
+    "kinds": [
+      "records.sync.pull.v1",
+      "records.sync.ops.v1",
+      "records.sync.push.v1",
+      "records.sync.ack.v1",
+      "records.sync.error.v1"
+    ],
+    "max_payload_bytes": 16777216
+  }
+}
