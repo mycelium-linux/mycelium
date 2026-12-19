@@ -37,6 +37,7 @@ pub mod reservation;
 pub mod resources;
 pub mod rpc;
 pub mod runtime_access;
+pub mod runtime_admission;
 mod security;
 pub mod service;
 mod service_env;
@@ -50,6 +51,8 @@ pub mod state_change;
 pub mod topology_feed;
 pub mod update_policy;
 pub mod updates;
+
+pub use runtime_admission::{ActivationEpoch, RuntimeAdmissionError, VerifiedArtifactIdentity};
 
 use std::path::PathBuf;
 
