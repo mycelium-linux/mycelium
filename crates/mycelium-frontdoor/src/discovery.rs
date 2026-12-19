@@ -17,6 +17,8 @@ pub struct Candidate {
     pub local: bool,
     pub node: Option<String>,
     pub expires_at: u64,
+    /// Lease attributes such as `capabilities`, `models`, and `healthz`.
+    pub attributes: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -74,7 +76,21 @@ impl ServiceIndex {
         let mut hosts = BTreeMap::new();
         // Names arrive already composed by the zone that published them, so a
         // route and a DNS record cannot disagree about what a service answers to.
-        for claim in claimed_services(&catalog, now)? {
+        //
+        // One ambiguous local app must not disable discovery for every other
+        // service. If two leases on one node claim the same name, keep the first
+        // claim deterministically and still build the candidate index.
+        let claims = match claimed_services(&catalog, now) {
+            Ok(claims) => claims,
+            Err(error) => {
+                eprintln!(
+                    "mycelium-frontdoor: ambiguous service names; keeping first claim: {error}"
+                );
+                let filtered = without_duplicate_name_claims(&catalog, now);
+                claimed_services(&filtered, now)?
+            }
+        };
+        for claim in claims {
             for name in claim.names {
                 hosts.insert(name, claim.kind.clone());
             }
@@ -119,6 +135,7 @@ impl ServiceIndex {
                     local,
                     node: node.map(str::to_owned),
                     expires_at: observation.expires_at,
+                    attributes: observation.value.attributes.clone(),
                 });
             }
         }
@@ -138,6 +155,32 @@ impl ServiceIndex {
             hosts,
         })
     }
+}
+
+/// Drop later leases that repeat an earlier `(node, name)` claim. This is only
+/// used after the strict claim pass found an ambiguous local owner; it keeps the
+/// first deterministic claim and leaves every other service discoverable.
+fn without_duplicate_name_claims(catalog: &ServiceCatalog, now: u64) -> ServiceCatalog {
+    let mut seen = BTreeSet::new();
+    let mut filtered = catalog.clone();
+    filtered.observations.retain(|observation| {
+        if !observation.is_fresh_at(now) {
+            return true;
+        }
+        let node = observation.provenance.observer.as_str();
+        let duplicate = observation
+            .value
+            .names
+            .iter()
+            .any(|name| seen.contains(&(node.to_owned(), name.clone())));
+        if !duplicate {
+            for name in &observation.value.names {
+                seen.insert((node.to_owned(), name.clone()));
+            }
+        }
+        !duplicate
+    });
+    filtered
 }
 
 pub(crate) fn is_loopback(url: &reqwest::Url) -> bool {
@@ -258,6 +301,45 @@ mod tests {
     fn expires_stale_leases() {
         let index = ServiceIndex::from_catalog("local-node", &catalog(), 201).unwrap();
         assert!(index.candidates("ai").is_empty());
+    }
+
+    #[test]
+    fn one_ambiguous_local_name_does_not_hide_other_candidates() {
+        let duplicate = json!({
+            "schema_version": 1,
+            "observations": [
+                observation(
+                    "first",
+                    "mycelium-application-owner-lease",
+                    "local-node",
+                    "local-node",
+                    200,
+                    json!(["x.myc"]),
+                    json!(["http://127.0.0.1:4001"]),
+                ),
+                observation(
+                    "second",
+                    "mycelium-application-owner-lease",
+                    "local-node",
+                    "local-node",
+                    200,
+                    json!(["x.myc"]),
+                    json!(["http://127.0.0.1:4002"]),
+                ),
+                observation(
+                    "ai",
+                    "mdns",
+                    "remote-node",
+                    "remote-node",
+                    200,
+                    json!([]),
+                    json!(["http://10.253.0.9:4001"]),
+                )
+            ]
+        });
+        let index = ServiceIndex::from_catalog("local-node", &duplicate, 150).unwrap();
+        assert_eq!(index.hosts().get("x.myc").map(String::as_str), Some("ai"));
+        assert_eq!(index.candidates("ai").len(), 3);
     }
 
     #[test]
