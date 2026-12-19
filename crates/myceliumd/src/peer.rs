@@ -184,6 +184,15 @@ impl Mesh {
 
     #[cfg(test)]
     pub fn ephemeral_for_test() -> Arc<Self> {
+        Self::ephemeral_with_trust_for_test(BTreeSet::new(), BTreeSet::new(), BTreeSet::new())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn ephemeral_with_trust_for_test(
+        authority_roots: BTreeSet<String>,
+        trusted_release_keys: BTreeSet<String>,
+        trusted_access_keys: BTreeSet<String>,
+    ) -> Arc<Self> {
         let key = SigningKey::from_bytes(&[3; 32]);
         let node_id = encode_hex(key.verifying_key().as_bytes());
         Arc::new(Self {
@@ -208,9 +217,9 @@ impl Mesh {
             observations: Mutex::new(BTreeMap::new()),
             last_topology_digest: Mutex::new(None),
             allowed_origins: None,
-            authority_roots: BTreeSet::new(),
-            trusted_release_keys: BTreeSet::new(),
-            trusted_access_keys: BTreeSet::new(),
+            authority_roots,
+            trusted_release_keys,
+            trusted_access_keys,
             require_transport_binding: false,
         })
     }
@@ -1067,6 +1076,38 @@ impl Mesh {
                 _ => None,
             })
             .collect()
+    }
+
+    /// Admit exact artifact bytes under this daemon's boot-loaded trust policy.
+    ///
+    /// There are deliberately no trust-key parameters: the policy is the
+    /// daemon's own configured authority roots, delegated `release.publish`
+    /// records, and legacy release keys. The returned identity binds the
+    /// artifact digest and activation epoch for native host consumers; it does
+    /// not seal execution by itself.
+    pub async fn admit_verified_artifact(
+        &self,
+        release: &ReleaseManifest,
+        artifact: &[u8],
+        activation_epoch: crate::ActivationEpoch,
+    ) -> Result<crate::VerifiedArtifactIdentity, crate::RuntimeAdmissionError> {
+        let records = {
+            let observations = self.observations.lock().await;
+            authority_records_from(&observations)
+        };
+        let policy = crate::runtime_admission::DaemonTrustPolicy::from_daemon(
+            &self.authority_roots,
+            &self.trusted_access_keys,
+            &self.trusted_release_keys,
+        );
+        crate::runtime_admission::verify_release_artifact(
+            policy,
+            &records,
+            release,
+            artifact,
+            activation_epoch,
+            now(),
+        )
     }
 
     pub async fn publish_authority(
