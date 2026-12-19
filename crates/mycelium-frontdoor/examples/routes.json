@@ -18,7 +18,6 @@
         "mcp.myc",
         "*.mcp"
       ],
-      "upstream": "http://127.0.0.1:8000",
       "service_kind": "mcp",
       "priority": 10
     },

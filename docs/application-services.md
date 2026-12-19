@@ -78,6 +78,95 @@ not an address of its own (`project_service_records`). Services project onto sit
 records only: a flat service name would collide across sites, and a service is an
 entrance into one site.
 
+## Metrics discovery
+
+A Spore that grants `soil:metrics` already gets `GET /metrics` from its host. The
+lease publisher reads that grant from `spore.toml` and adds the same capability to
+the lease, plus `metrics=prometheus` and the gateway's `/healthz`/`/readyz` paths.
+This is detection of an existing WIT grant, not a second metrics registry and not
+a guess from a listening port.
+
+Only leases that explicitly hold `soil:metrics` and name the `prometheus` dialect
+become scrape targets. The observation catalog is then projected into Prometheus
+file-SD shape, with one group per HTTP(S) endpoint (including an iroh-tun overlay
+address) and labels for the service, node, kind, endpoint, capability and probes:
+
+```console
+$ mycelium-lease targets --tag soil:metrics > /etc/prometheus/file_sd/mycelium.json
+[
+  {
+    "targets": ["[fd7a:115c:a1e0::1234]:9100"],
+    "labels": {
+      "__metrics_path__": "/metrics",
+      "__scheme__": "http",
+      "healthz": "/healthz",
+      "kind": "health-smoke",
+      "node": "pris.fpl.myc",
+      "service": "health-smoke.pris.fpl.myc"
+    }
+  }
+]
+```
+
+The frontdoor treats the same HTTP endpoint as an ordinary catalog candidate; an
+endpoint over the iroh-tun overlay needs no separate route registry. Expiry,
+ownership and renewal stay in the lease catalog, so Prometheus drops a target when
+the lease stops renewing rather than when a hand-maintained list is edited.
+
+## Storage capability metrics
+
+A durable-storage owner publishes one ordinary application lease with the
+existing `mycelium-lease` command. It opts into the same `soil:metrics`
+capability as any other service; the frontdoor projects the lease's capacity
+attributes on its existing metrics endpoint. There is no storage registry,
+separate scrape config, or new grant.
+
+```console
+mycelium-lease publish --node-id "$NODE_ID" --kind storage \
+  --endpoint "http://$STORAGE_HOST:$PORT" \
+  --capability soil:metrics --metrics prometheus \
+  --attribute storage_kind=nas \
+  --attribute storage_site=studio \
+  --attribute storage_failure_domain=rack-a \
+  --attribute storage_total_bytes=1000000 \
+  --attribute storage_free_bytes=600000 \
+  --attribute storage_reserved_bytes=100000 \
+  --attribute storage_health=healthy \
+  --attribute storage_mounted_identity=fs:nas-a \
+  --attribute storage_last_scrub_ms=1700000000000 \
+  --attribute storage_pin_eligible=true
+```
+
+`storage_kind` is `nas`, `raid`, `local_disk`, or `object_store`; `storage_health`
+is `healthy`, `degraded`, `full`, or `offline`. `storage_reserved_bytes`,
+`storage_mounted_identity`, `storage_last_scrub_ms`, and
+`storage_pin_eligible` are optional. A lease without the `soil:metrics`
+capability, a missing capacity field, a non-positive total, or free/reserved
+bytes larger than total is omitted rather than rendered as a zero.
+
+The metrics are served by the frontdoor that already observes the service
+catalog, at its existing endpoint:
+
+```text
+GET /.mycelium/metrics          # https://127.0.0.1:8443/.mycelium/metrics locally
+```
+
+Exact series (all gauges, labels `service_id,node,site,kind,failure_domain,health,mounted_identity`):
+
+```text
+mycelium_storage_capability_info                 1
+mycelium_storage_up                              1 for healthy/degraded, else 0
+mycelium_storage_capacity_bytes                  total bytes
+mycelium_storage_free_bytes                      free bytes
+mycelium_storage_reserved_bytes                  reserved bytes
+mycelium_storage_headroom_bytes                  free - reserved
+mycelium_storage_pin_eligible                    1/0
+mycelium_storage_last_scrub_timestamp_seconds    emitted only when observed
+```
+
+The frontdoor does not choose a replica or alter a storage policy; it only
+renders what a fresh lease publishes.
+
 ## Manual runbook
 
 1. Have the local application atomically publish the shared catalog to its dedicated
