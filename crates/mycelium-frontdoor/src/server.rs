@@ -534,6 +534,19 @@ fn escape_label(value: &str) -> String {
 }
 
 async fn proxy(State(state): State<FrontdoorState>, request: Request<Body>) -> Response<Body> {
+    // HTTP/2 streams run in their own tasks, so the connection-scoped
+    // task-local is not inherited by this handler. Prefer the per-connection
+    // request extension and keep the task-local as an HTTP/1.1 fallback.
+    let client_identity = request
+        .extensions()
+        .get::<ClientIdentity>()
+        .and_then(|identity| identity.0.clone())
+        .or_else(|| {
+            CLIENT_IDENTITY
+                .try_with(|identity| identity.clone())
+                .ok()
+                .flatten()
+        });
     if !authorized(&request, state.auth_token.as_deref()) {
         return text(StatusCode::UNAUTHORIZED, "unauthorized");
     }
@@ -565,20 +578,8 @@ async fn proxy(State(state): State<FrontdoorState>, request: Request<Body>) -> R
         };
         route
     };
-    if route.require_client_cert {
-        let verified = request
-            .extensions()
-            .get::<ClientIdentity>()
-            .and_then(|identity| identity.0.clone())
-            .or_else(|| {
-                CLIENT_IDENTITY
-                    .try_with(|identity| identity.clone())
-                    .ok()
-                    .flatten()
-            });
-        if verified.is_none() {
-            return text(StatusCode::FORBIDDEN, "client certificate required");
-        }
+    if route.require_client_cert && client_identity.is_none() {
+        return text(StatusCode::FORBIDDEN, "client certificate required");
     }
 
     let targets = targets_for(&route, &state.services.read().unwrap());
@@ -643,7 +644,7 @@ async fn proxy(State(state): State<FrontdoorState>, request: Request<Body>) -> R
         // Who called, when the mesh CA vouched for them. This is attached here,
         // after `skip_header` has already dropped any inbound copy: a client
         // that sends the header itself is claiming to be a node.
-        if let Ok(Some(identity)) = CLIENT_IDENTITY.try_with(|identity| identity.clone()) {
+        if let Some(identity) = &client_identity {
             forwarded = forwarded.header(mycelium_ingress::CLIENT_CERT_HEADER, identity);
         }
         match target_authorization(&route, &target, caller_credential.as_deref()) {
