@@ -57,6 +57,7 @@ the DNS resolver, the frontdoor, and `geode` from one command.
 | VFS mount | macFUSE | `/dev/fuse` |
 | `fungOS.app` | Installed from an app bundle | macOS-only; skipped, while the Soil CLI/runtime still install |
 | `Mycelium.app` | Menu bar app; installed from `dist/macos` or `--menubar-app` | macOS-only; no menu bar surface on Linux |
+| `DockCanvas.app` | Dock/launcher app; installed by default from `dist/macos`, `--dock-app`, or `--canvas-src` | macOS-only; no Dock surface on Linux |
 
 The Linux path assumes a systemd host. Without a user systemd session, VFS,
 Soil, and the user DNS listener still write their units, but startup can fail;
@@ -76,6 +77,8 @@ if they must start before a login session exists.
 | Geode (opt-in) | Installs the `geoded` broker and a user service with a private store under `~/.geode`. Re-run with `--geode` to upgrade it; omitting the flag leaves an existing service alone. |
 | Build offload (default) | Builds `fpl-bob`, writes the sccache client configuration, and records the optional sccache-dist scheduler and remote build hosts. |
 | Tray (macOS default) | Installs a per-user tray bundle and a session-scoped LaunchAgent (`LimitLoadToSessionType=Aqua`, no `KeepAlive`) with a stable or canary label, app path, log and `MYCELIUM_HOME`. It never starts a root daemon. |
+| DockCanvas (macOS default) | Installs `DockCanvas.app` and its session-scoped `dev.fpl.dock-canvas` LaunchAgent. Uses `dist/macos/DockCanvas.app`, `--dock-app`, or builds from `--canvas-src`/a sibling Canvas checkout. Device-wide, so canary leaves it with stable. |
+| Launcher Spore | The baseline Spore set includes `launcher` by default alongside the other first-class app Spores. |
 | Loam (default when available) | Installs the `loam` Spore runtime CLI from the release, `--loam-bin`, or an existing user install. No compiler is needed. |
 
 `home.myc` is the built-in Mycelium dashboard ([dashboard.md](dashboard.md)), not
@@ -259,8 +262,12 @@ not write files, start services, or ask for sudo.
   app.
 - **Mycelium menu bar**: macOS only. Build `apps/macos/MyceliumMenuBar/build.sh`
   and pass `--menubar-app dist/macos/Mycelium.app` to install it and its
-  login item; `docs/macos-menubar.md` describes the surface. Skipped silently
-  when no bundle is present.
+  login item; `docs/macos-menubar.md` describes the surface. It is a default
+  component and warns when no bundle is present.
+- **DockCanvas**: macOS only and installed by default. Pass `--dock-app PATH`
+  for a prebuilt bundle or `--canvas-src DIR` to build from a Canvas checkout;
+  `--no-dock` opts out. The app and its `dev.fpl.dock-canvas` LaunchAgent are
+  device-wide and owned by the stable install.
 - **Geode**: optional. `--geode` creates `~/.geode`, starts `geoded` as a user
   service, and leaves the key/store in that directory. The installer does not
   remove an existing broker when the flag is omitted.

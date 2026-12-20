@@ -191,6 +191,7 @@ sweep_user_services() {
         dev.fpl.mycelium-menubar$CHANNEL_SUFFIX \
         dev.fpl.mycelium$CHANNEL_SUFFIX-menubar \
         dev.fpl.mycelium.canary-menubar \
+        dev.fpl.dock-canvas \
         dev.fpl.geoded$CHANNEL_SUFFIX \
         dev.fungos.vfs-fuse$CHANNEL_SUFFIX \
         dev.fungos.vfs-content$CHANNEL_SUFFIX \
@@ -353,6 +354,9 @@ purge_state() {
             act "remove $HOME/Applications/Mycelium Canary.app" rm -rf "$HOME/Applications/Mycelium Canary.app"
         elif [ "$CHANNEL" != canary ] && [ -d "$HOME/Applications/Mycelium.app" ]; then
             act "remove $HOME/Applications/Mycelium.app" rm -rf "$HOME/Applications/Mycelium.app"
+        fi
+        if [ "$CHANNEL" != canary ] && [ -d "$HOME/Applications/DockCanvas.app" ]; then
+            act "remove $HOME/Applications/DockCanvas.app" rm -rf "$HOME/Applications/DockCanvas.app"
         fi
     fi
 }
