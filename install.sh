@@ -99,6 +99,9 @@ STATUS_PATH=
 APP_BUNDLE=
 APP_URL=
 MENUBAR_APP=
+DOCK=yes
+DOCK_APP=${MYCELIUM_DOCK_APP:-}
+CANVAS_SRC=${MYCELIUM_CANVAS_SRC:-}
 LOAM=ask
 LOAM_BIN=${MYCELIUM_LOAM_BIN:-}
 SOIL_RUNTIME=
@@ -158,6 +161,7 @@ Components:
                          release install, where it would need a compiler)
   --bob / --no-bob       fpl-bob build offload (default yes; no in a release install)
   --loam / --no-loam     Loam Spore runtime CLI (default yes when a loam binary is available)
+  --dock / --no-dock     DockCanvas.app macOS launcher/Dock (default yes; use --dock-app or --canvas-src)
   --operator / --no-operator
                          frontdoor, skills, completions, update policy (default yes)
   --geode / --no-geode   optional geode credential broker (default no)
@@ -192,6 +196,8 @@ Component inputs:
   --app PATH             fungOS.app bundle to install
   --app-url URL          .zip containing fungOS.app
   --menubar-app PATH     Mycelium.app menu bar bundle (apps/macos/MyceliumMenuBar/build.sh)
+  --dock-app PATH        prebuilt DockCanvas.app bundle
+  --canvas-src DIR       Canvas checkout used to build DockCanvas.app when no bundle is supplied
   --loam-bin PATH        prebuilt loam binary (or set MYCELIUM_LOAM_BIN)
   --soil-runtime DIR     soil-home/soil-store/soil-spore/files-serve binaries
   --spores-src DIR       Spores checkout (contains spores/)
@@ -1440,10 +1446,8 @@ install_soil_spores() {
             || [ ! -f "$package/module.wasm" ]; then
             continue
         fi
-        # The launcher is the app itself, not an app in its own catalogue.
-        if [ "$name" = launcher ]; then
-            continue
-        fi
+        # First-class app Spores, including the launcher, are installed by
+        # default like every other baseline Spore.
         # This app opens a Spore on a canvas surface or through the native
         # host the package names. A Spore that offers neither would only add
         # a row that fails.
@@ -1561,6 +1565,83 @@ install_macos_tray() {
     install_launch_agent_gui "$label" "$app_dest/Contents/MacOS/Mycelium" \
         "$log_path" "$MYCELIUM_HOME" "$CHANNEL"
     note "installed $app_dest ($CHANNEL tray)"
+}
+
+install_macos_dock() {
+    [ "$(uname -s)" = Darwin ] || return 0
+    [ "$DOCK" = yes ] || return 0
+    app_name="DockCanvas.app"
+    app_src=$DOCK_APP
+    candidates=("$ROOT/dist/macos/DockCanvas.app" "$HOME/Applications/DockCanvas.app")
+    if [ -z "$app_src" ] || [ ! -d "$app_src/Contents" ]; then
+        for candidate in "${candidates[@]}"; do
+            if [ -d "$candidate/Contents" ]; then app_src=$candidate; break; fi
+        done
+    fi
+    canvas_src=$CANVAS_SRC
+    if [ -z "$canvas_src" ] && [ -d "$(dirname "$SCRIPT_DIR")/canvas" ]; then
+        canvas_src=$(dirname "$SCRIPT_DIR")/canvas
+    fi
+    if { [ -z "$app_src" ] || [ ! -d "$app_src/Contents" ]; } \
+        && [ -n "$canvas_src" ] && [ -f "$canvas_src/Cargo.toml" ] && ensure_rust; then
+        if [ "$DRY_RUN" = 1 ]; then
+            note "would build DockCanvas.app from $canvas_src"
+        else
+            say "Building DockCanvas.app from $canvas_src"
+            if ( cd "$canvas_src" && run cargo build --release --locked -p canvas --features lua-scenes --bin canvas ); then
+                target=$(cd "$canvas_src" && cargo metadata --format-version 1 --no-deps | jq -r .target_directory 2>/dev/null || true)
+                binary=${target:-$canvas_src/target}/release/canvas
+                if [ -x "$binary" ]; then
+                    app_src=$("$canvas_src/scripts/package-canvas-macos.sh" "$binary" 2>/dev/null || true)
+                fi
+            else
+                warn "DockCanvas build failed"
+            fi
+        fi
+    fi
+    if [ -z "$app_src" ] || [ ! -d "$app_src/Contents" ]; then
+        warn "no DockCanvas bundle for the $CHANNEL channel; pass --dock-app or --canvas-src"
+        return 0
+    fi
+    app_dest=$HOME/Applications/$app_name
+    if [ "$DRY_RUN" = 1 ]; then
+        note "would install $app_dest and dev.fpl.dock-canvas LaunchAgent (channel $CHANNEL)"
+        return 0
+    fi
+    mkdir_p "$HOME/Applications"
+    if [ "$app_src" != "$app_dest" ]; then
+        if [ -e "$app_dest" ]; then mv "$app_dest" "$app_dest.pre-$TS"; fi
+        cp -R "$app_src" "$app_dest"
+    fi
+    chmod 755 "$app_dest/Contents/MacOS/dock-canvas" 2>/dev/null || true
+    xattr -dr com.apple.quarantine "$app_dest" 2>/dev/null || true
+    plist="$HOME/Library/LaunchAgents/dev.fpl.dock-canvas.plist"
+    mkdir -p "$HOME/Library/LaunchAgents" "$HOME/Library/Logs"
+    cat >"$plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+    <key>Label</key><string>dev.fpl.dock-canvas</string>
+    <key>ProgramArguments</key><array><string>$app_dest/Contents/MacOS/dock-canvas</string></array>
+    <key>RunAtLoad</key><true/>
+    <key>KeepAlive</key><false/>
+    <key>ProcessType</key><string>Interactive</string>
+    <key>LimitLoadToSessionType</key><string>Aqua</string>
+    <key>ThrottleInterval</key><integer>10</integer>
+    <key>EnvironmentVariables</key><dict>
+        <key>HOME</key><string>$HOME</string>
+        <key>CANVAS_CONFIG_DIR</key><string>$HOME/Library/Application Support/Dock/canvas</string>
+        <key>PATH</key><string>$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    </dict>
+    <key>StandardOutPath</key><string>$HOME/Library/Logs/dock-canvas.log</string>
+    <key>StandardErrorPath</key><string>$HOME/Library/Logs/dock-canvas.err.log</string>
+</dict></plist>
+PLIST
+    launchctl bootout "gui/$(id -u)/dev.fpl.dock-canvas" >/dev/null 2>&1 || true
+    if [ "$START" = 1 ]; then
+        launchctl bootstrap "gui/$(id -u)" "$plist" || warn "could not start dev.fpl.dock-canvas"
+    fi
+    note "installed $app_dest ($CHANNEL DockCanvas)"
 }
 
 install_loam() {
@@ -2136,6 +2217,10 @@ parse_args() {
             --app) [ $# -ge 2 ] || die "--app needs a bundle path"; APP_BUNDLE=$2; shift 2 ;;
             --app-url) [ $# -ge 2 ] || die "--app-url needs a URL"; APP_URL=$2; shift 2 ;;
             --menubar-app) [ $# -ge 2 ] || die "--menubar-app needs a bundle path"; MENUBAR_APP=$2; shift 2 ;;
+            --dock) DOCK=yes; declared DOCK; shift ;;
+            --no-dock) DOCK=no; declared DOCK; shift ;;
+            --dock-app) [ $# -ge 2 ] || die "--dock-app needs a bundle path"; DOCK_APP=$2; shift 2 ;;
+            --canvas-src) [ $# -ge 2 ] || die "--canvas-src needs a directory"; CANVAS_SRC=$2; shift 2 ;;
             --loam-bin) [ $# -ge 2 ] || die "--loam-bin needs a path"; LOAM_BIN=$2; shift 2 ;;
             --soil-runtime) [ $# -ge 2 ] || die "--soil-runtime needs a directory"; SOIL_RUNTIME=$2; shift 2 ;;
             --spores-src) [ $# -ge 2 ] || die "--spores-src needs a directory"; SPORES_SOURCE=$2; shift 2 ;;
@@ -2425,6 +2510,7 @@ main() {
         run_component canary install_canary_service
         if [ "$LOAM" = yes ]; then run_component loam install_loam; fi
         run_component tray install_macos_tray
+        note "DockCanvas is device-wide and stays with the stable install"
         say "Canary install complete"
         note "run it as: mycelium-canary doctor"
         return 0
@@ -2445,6 +2531,7 @@ main() {
     if [ "$BOB" = yes ]; then run_component bob install_bob; fi
     if [ "$LOAM" = yes ]; then run_component loam install_loam; fi
     run_component tray install_macos_tray
+    if [ "$DOCK" = yes ]; then run_component dock install_macos_dock; fi
     final_check
 }
 

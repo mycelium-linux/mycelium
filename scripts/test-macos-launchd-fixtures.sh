@@ -45,6 +45,13 @@ PLIST
 }
 make_app "$WORK/Mycelium.app" dev.fpl.mycelium
 make_app "$WORK/Mycelium Canary.app" dev.fpl.mycelium.canary
+mkdir -p "$WORK/DockCanvas.app/Contents/MacOS"
+printf '#!/bin/sh\nexit 0\n' >"$WORK/DockCanvas.app/Contents/MacOS/dock-canvas"
+chmod 755 "$WORK/DockCanvas.app/Contents/MacOS/dock-canvas"
+cat >"$WORK/DockCanvas.app/Contents/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>dev.fpl.dock.canvas</string></dict></plist>
+PLIST
 
 MYCELIUM_INSTALL_LIB=1
 export MYCELIUM_INSTALL_LIB
@@ -73,6 +80,18 @@ grep -q '<string>'"$MYCELIUM_HOME"'</string>' "$stable_plist" || fail "stable ho
 ! grep -q '^bootstrap system' "$MYCELIUM_TEST_LAUNCHCTL_LOG" || fail "GUI agent bootstrapped in system domain"
 stable_sum=$(sha256sum "$stable_plist" | awk '{print $1}')
 ok "stable tray is a user LaunchAgent with Aqua session scope"
+
+DOCK=yes
+DOCK_APP="$WORK/DockCanvas.app"
+install_macos_dock >/dev/null
+dock_plist="$HOME/Library/LaunchAgents/dev.fpl.dock-canvas.plist"
+[ -x "$HOME/Applications/DockCanvas.app/Contents/MacOS/dock-canvas" ] || fail "DockCanvas app not installed"
+[ -f "$dock_plist" ] || fail "DockCanvas LaunchAgent not written"
+grep -q '<string>dev.fpl.dock-canvas</string>' "$dock_plist" || fail "DockCanvas label missing"
+grep -q '<key>LimitLoadToSessionType</key><string>Aqua</string>' "$dock_plist" || fail "DockCanvas must be session-scoped"
+grep -q '<key>CANVAS_CONFIG_DIR</key>' "$dock_plist" || fail "DockCanvas config dir missing"
+! grep -q 'bootstrap system' "$MYCELIUM_TEST_LAUNCHCTL_LOG" || fail "DockCanvas bootstrapped in system domain"
+ok "DockCanvas is installed as a default session-scoped app"
 
 CHANNEL=canary
 MYCELIUM_HOME="$HOME/.mycelium-canary"

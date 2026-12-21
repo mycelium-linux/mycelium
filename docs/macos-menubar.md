@@ -61,6 +61,11 @@ The app needs macOS 14 (for `MenuBarExtra` with a custom window) and the
 `mycelium` CLI on `PATH` or at one of the installer's locations. Set
 `MYCELIUM_BIN` to point it at a development build.
 
+The tray is a default macOS component of the Mycelium installer, alongside
+`DockCanvas.app` for the Dock/launcher surface. Both are first-class Mycelium
+apps even when the launcher itself is shipped as a Spore; the baseline Spore
+set installs the launcher by default rather than skipping it.
+
 ## Why not a Soil/Canvas surface
 
 The menu bar item is a window-server object and a login item; that is native
