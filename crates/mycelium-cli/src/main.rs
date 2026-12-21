@@ -745,7 +745,7 @@ async fn run(cmd: &str, args: &[String]) -> Result<Vec<String>, ClientError> {
             Ok(lines)
         }
         "ssh" if args.first().is_some_and(|argument| argument == "status") => {
-            ssh_health_command(&args[1..]).await
+            ssh_health_command(args).await
         }
         "ssh" => ssh(args, false).await,
         "exec" => ssh(args, true).await,
@@ -2369,39 +2369,42 @@ async fn egress_command(args: &[String]) -> Result<Vec<String>, ClientError> {
     Ok(lines)
 }
 
-async fn ssh_health_command(args: &[String]) -> Result<Vec<String>, ClientError> {
+fn ssh_health_status_json(args: &[String]) -> Result<bool, ClientError> {
     match args.first().map(String::as_str).unwrap_or("status") {
-        "status" => {
-            let mut client = connect().await?;
-            let status = client.call(&Request::SshStatus).await?;
-            if args.iter().any(|arg| arg == "--json") {
-                return Ok(vec![serde_json::to_string(&status).map_err(|error| {
-                    err_usage(&format!("serialize SSH status: {error}"))
-                })?]);
-            }
-            let mut lines = Vec::new();
-            if let Some(local) = status.get("local") {
-                lines.push(render_ssh_health("local", local));
-            }
-            for peer in status
-                .get("peers")
-                .and_then(|value| value.as_array())
-                .into_iter()
-                .flatten()
-            {
-                lines.push(render_ssh_health(
-                    peer.get("hostname")
-                        .and_then(|value| value.as_str())
-                        .unwrap_or("?"),
-                    peer,
-                ));
-            }
-            Ok(lines)
-        }
+        "status" => Ok(args.iter().any(|arg| arg == "--json")),
         other => Err(err_usage(&format!(
             "ssh currently supports `status`, not `{other}`"
         ))),
     }
+}
+
+async fn ssh_health_command(args: &[String]) -> Result<Vec<String>, ClientError> {
+    let json = ssh_health_status_json(args)?;
+    let mut client = connect().await?;
+    let status = client.call(&Request::SshStatus).await?;
+    if json {
+        return Ok(vec![serde_json::to_string(&status).map_err(|error| {
+            err_usage(&format!("serialize SSH status: {error}"))
+        })?]);
+    }
+    let mut lines = Vec::new();
+    if let Some(local) = status.get("local") {
+        lines.push(render_ssh_health("local", local));
+    }
+    for peer in status
+        .get("peers")
+        .and_then(|value| value.as_array())
+        .into_iter()
+        .flatten()
+    {
+        lines.push(render_ssh_health(
+            peer.get("hostname")
+                .and_then(|value| value.as_str())
+                .unwrap_or("?"),
+            peer,
+        ));
+    }
+    Ok(lines)
 }
 
 fn render_ssh_health(label: &str, health: &serde_json::Value) -> String {
@@ -7245,6 +7248,15 @@ mod ssh_command_tests {
         let first = node_rollout_offset(1800);
         assert_eq!(first, node_rollout_offset(1800));
         assert!(first < 1800);
+    }
+
+    #[test]
+    fn ssh_health_accepts_json_only_as_a_status_flag() {
+        let status = ["status".to_owned(), "--json".to_owned()];
+        assert!(ssh_health_status_json(&status).unwrap());
+        assert!(!ssh_health_status_json(&["status".to_owned()]).unwrap());
+        assert!(!ssh_health_status_json(&[]).unwrap());
+        assert!(ssh_health_status_json(&["--json".to_owned()]).is_err());
     }
 
     #[test]
