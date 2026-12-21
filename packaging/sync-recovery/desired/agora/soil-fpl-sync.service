@@ -1,0 +1,10 @@
+[Unit]
+Description=Soil FPL records sync (dedicated unibus:fpl-marbles audience)
+After=network-online.target
+[Service]
+ExecStart=@HOME@/.local/bin/soil-sync run --config @HOME@/.config/fungos/fpl-sync/records-agora-fpl.json
+Restart=on-failure
+RestartSec=5
+WorkingDirectory=@HOME@
+[Install]
+WantedBy=default.target

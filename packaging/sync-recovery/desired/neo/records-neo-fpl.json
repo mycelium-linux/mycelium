@@ -1,0 +1,27 @@
+{
+  "endpoint_key_file": "@CONFIG@/neo-fpl.key",
+  "bind_addr": "0.0.0.0:18797",
+  "installation_id": "home-fpl",
+  "local_producer": "records.neo.fpl",
+  "audience": "unibus:fpl-marbles",
+  "trust_file": "@CONFIG@/trust-neo-studio-fpl-records.json",
+  "issuers": [
+    "ae0cb050dd229d01cf9a7f447cf9bf78750329cf80cb1f5d56e00cfea070e989"
+  ],
+  "allowed_relays": [],
+  "records_root": "@HOME@/.local/share/fungos/records",
+  "books": [
+    "fpl/avery/marbles"
+  ],
+  "sync_interval_secs": 60,
+  "push_poll_ms": 2000,
+  "peers": [
+    {
+      "producer_id": "records.studio.fpl",
+      "endpoint_id": "755192bded2cee5e54616eec0acaa37d5c63d4cde1a7b0647a49021f98c030bb",
+      "direct_addresses": [
+        "100.108.9.93:18895"
+      ]
+    }
+  ]
+}

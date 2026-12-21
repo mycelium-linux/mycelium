@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>dev.fungos.records-neo-fpl</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>@HOME@/.local/bin/soil-sync-fleet-95e42e3</string>
+    <string>run</string>
+    <string>--config</string>
+    <string>@HOME@/.config/fungos/fpl-sync/records-neo-fpl.json</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>15</integer>
+  <key>Nice</key><integer>10</integer>
+  <key>ProcessType</key><string>Background</string>
+  <key>StandardOutPath</key><string>@HOME@/Library/Logs/fungOS/records-neo-fpl-supervised.log</string>
+  <key>StandardErrorPath</key><string>@HOME@/Library/Logs/fungOS/records-neo-fpl-supervised.log</string>
+</dict>
+</plist>
