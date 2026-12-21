@@ -12,9 +12,8 @@ use hyper_util::rt::{TokioExecutor, TokioIo};
 use hyper_util::service::TowerToHyperService;
 use mycelium_peer_protocol::frontdoor_usage::FrontdoorUsageSnapshot;
 use serde_json::json;
-use std::collections::BTreeSet;
-use std::fs::File;
-use std::io::{BufReader, Error, ErrorKind};
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::{Error, ErrorKind};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -57,6 +56,10 @@ struct Target {
     remote: bool,
     /// Written down in the route table rather than discovered from the mesh.
     configured: bool,
+    /// Lease node id, for per-node credentials and diagnostics.
+    node: Option<String>,
+    /// Lease attributes used for capability and health selection.
+    attributes: BTreeMap<String, String>,
 }
 
 /// Everything needed to attribute one response once it finishes.
@@ -610,6 +613,15 @@ async fn proxy(State(state): State<FrontdoorState>, request: Request<Body>) -> R
         }
     };
     let metering = usage::classify(uri.path(), &body);
+    let requested_model = metering.model().map(str::to_owned);
+
+    // A service route replaces the caller's credential with an operator-held
+    // remote credential. Without checking the caller first, a forged or absent
+    // key would be upgraded into a valid remote key. Verify against the
+    // configured caller/service credential and fail closed before any forwarding.
+    if route.service_kind.is_some() && !caller_authorized(&route, caller_credential.as_deref()) {
+        return text(StatusCode::UNAUTHORIZED, "unauthorized");
+    }
 
     let mut last_error = None;
     for target in targets {
@@ -621,6 +633,45 @@ async fn proxy(State(state): State<FrontdoorState>, request: Request<Body>) -> R
         if state.metering.stream_usage && matches!(metering, Metering::Streamed { .. }) {
             if let Some(rewritten) = usage::with_stream_usage(&body) {
                 payload = Bytes::from(rewritten);
+            }
+        }
+        if !target.configured {
+            if !supports_model(&target, requested_model.as_deref()) {
+                eprintln!(
+                    "mycelium-frontdoor: {} candidate {} does not advertise model {}",
+                    route.name,
+                    target.base,
+                    requested_model.as_deref().unwrap_or("")
+                );
+                last_error = Some("candidate does not advertise the requested model".to_owned());
+                continue;
+            }
+            if let Some(required) = &route.required_capability {
+                let held = target
+                    .attributes
+                    .get("capabilities")
+                    .is_some_and(|value| value.split_whitespace().any(|one| one == required));
+                if !held {
+                    eprintln!(
+                        "mycelium-frontdoor: {} candidate {} lacks capability {}",
+                        route.name, target.base, required
+                    );
+                    last_error = Some(format!("candidate lacks capability {required}"));
+                    continue;
+                }
+            }
+            let health_client = if target.remote && route.service_proxy.is_some() {
+                state.service_client.as_ref().unwrap_or(&state.client)
+            } else {
+                &state.client
+            };
+            if !candidate_healthy(health_client, &target).await {
+                eprintln!(
+                    "mycelium-frontdoor: {} candidate {} failed its health probe",
+                    route.name, target.base
+                );
+                last_error = Some(format!("candidate {} failed health", target.base));
+                continue;
             }
         }
         let client = if target.remote && route.service_proxy.is_some() {
@@ -739,7 +790,11 @@ fn targets_for(route: &Route, services: &ServiceIndex) -> Vec<Target> {
     let mut mesh = Vec::new();
     let mut fallback = Vec::new();
     let mut seen = BTreeSet::new();
-    let mut push = |base: reqwest::Url, configured: bool, remote: bool| {
+    let mut push = |base: reqwest::Url,
+                    configured: bool,
+                    remote: bool,
+                    node: Option<String>,
+                    attributes: BTreeMap<String, String>| {
         if !seen.insert(base.to_string()) {
             return;
         }
@@ -747,6 +802,8 @@ fn targets_for(route: &Route, services: &ServiceIndex) -> Vec<Target> {
             remote,
             configured,
             base,
+            node,
+            attributes,
         };
         match (target.remote, configured) {
             (false, _) => local.push(target),
@@ -756,11 +813,17 @@ fn targets_for(route: &Route, services: &ServiceIndex) -> Vec<Target> {
     };
     for base in route.upstream_urls() {
         let remote = !is_loopback(&base);
-        push(base, true, remote);
+        push(base, true, remote, None, BTreeMap::new());
     }
     if let Some(kind) = &route.service_kind {
         for candidate in services.candidates(kind) {
-            push(candidate.url.clone(), false, !candidate.local);
+            push(
+                candidate.url.clone(),
+                false,
+                !candidate.local,
+                candidate.node.clone(),
+                candidate.attributes.clone(),
+            );
         }
     }
     local.extend(mesh);
@@ -779,6 +842,17 @@ fn target_authorization(
     caller: Option<&str>,
 ) -> Result<Option<String>, String> {
     if target.remote {
+        if let Some(node) = &target.node {
+            if let Some(path) = route.remote_token_files.get(node) {
+                let token = std::fs::read_to_string(path)
+                    .map_err(|error| format!("remote_token_files {node}: {error}"))?;
+                let token = token.trim();
+                if token.is_empty() {
+                    return Err(format!("remote_token_files {node} is empty"));
+                }
+                return Ok(Some(format!("Bearer {token}")));
+            }
+        }
         if let Some(credential) = remote_credential(route)? {
             return Ok(Some(credential));
         }
@@ -790,6 +864,58 @@ fn target_authorization(
         }
     }
     Ok(caller.map(str::to_owned))
+}
+
+/// A lease health path is a path on the candidate, never another origin.
+fn local_health_path(path: &str) -> bool {
+    path.starts_with('/') && !path.starts_with("//") && !path.contains("://")
+}
+
+/// Whether the request carries the credential this route accepts. The route's
+/// configured remote credential is also the caller credential for a discovered
+/// service; a service route without one cannot use the replacement path.
+fn caller_authorized(route: &Route, caller: Option<&str>) -> bool {
+    match remote_credential(route) {
+        Ok(Some(expected)) => caller == Some(expected.as_str()),
+        Ok(None) => caller.is_none(),
+        Err(_) => false,
+    }
+}
+
+/// A lease may advertise the models it can serve. `*` means the gateway
+/// proxies a wider catalog; an exact list is enforced before any bytes are
+/// written, so a partial SSE body is never replayed against another replica.
+fn supports_model(target: &Target, requested: Option<&str>) -> bool {
+    let (Some(requested), Some(models)) = (requested, target.attributes.get("models")) else {
+        return true;
+    };
+    models == "*"
+        || models
+            .split(|c: char| c.is_ascii_whitespace() || c == ',')
+            .any(|model| model == requested)
+}
+
+/// Probe a discovered candidate before forwarding the request. The probe is
+/// bounded and only applies to leases that advertise a health path.
+async fn candidate_healthy(client: &reqwest::Client, target: &Target) -> bool {
+    let Some(path) = target.attributes.get("healthz") else {
+        return true;
+    };
+    if !local_health_path(path) {
+        return false;
+    }
+    let Ok(url) = target.base.join(path) else {
+        return false;
+    };
+    match tokio::time::timeout(
+        Duration::from_secs(2),
+        client.get(url).header("accept", "application/json").send(),
+    )
+    .await
+    {
+        Ok(Ok(response)) => response.status().is_success(),
+        _ => false,
+    }
 }
 
 fn remote_credential(route: &Route) -> Result<Option<String>, String> {
@@ -1139,6 +1265,8 @@ fn default_routes() -> Vec<Route> {
         service_proxy: None,
         remote_token_env: None,
         remote_token_file: None,
+        remote_token_files: BTreeMap::new(),
+        required_capability: None,
         priority: 0,
         require_client_cert: false,
     }]
@@ -1188,6 +1316,8 @@ mod tests {
             service_proxy: None,
             remote_token_env: None,
             remote_token_file: None,
+            remote_token_files: BTreeMap::new(),
+            required_capability: None,
             priority: 0,
             require_client_cert: false,
         }
@@ -1301,6 +1431,8 @@ mod tests {
             base: reqwest::Url::parse(base).unwrap(),
             remote,
             configured,
+            node: None,
+            attributes: BTreeMap::new(),
         };
         assert_eq!(
             target_authorization(
@@ -1325,6 +1457,78 @@ mod tests {
     }
 
     #[test]
+    fn a_lease_health_path_cannot_switch_origins() {
+        assert!(local_health_path("/health"));
+        assert!(local_health_path("/health?full=1"));
+        assert!(!local_health_path("health"));
+        assert!(!local_health_path("//evil.example/health"));
+        assert!(!local_health_path("https://evil.example/health"));
+    }
+
+    #[test]
+    fn a_service_route_fails_closed_for_a_missing_or_forged_caller_key() {
+        let dir = std::env::temp_dir().join(format!("mycelium-caller-auth-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("caller-token");
+        std::fs::write(&path, "caller-key\n").unwrap();
+        let mut route = route(&["http://pris.myc:4001"], Some("ai"));
+        route.remote_token_file = Some(path);
+        assert!(caller_authorized(&route, Some("Bearer caller-key")));
+        assert!(!caller_authorized(&route, None));
+        assert!(!caller_authorized(&route, Some("Bearer forged")));
+    }
+
+    #[test]
+    fn a_discovered_replica_can_use_its_own_token_file() {
+        let dir = std::env::temp_dir().join(format!(
+            "mycelium-replica-credential-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let batty = dir.join("batty-token");
+        std::fs::write(&batty, "batty-key\n").unwrap();
+        let node = "1040804be5a1d5d614f6265daf0a0d7881b9d997d8134d1fb8871d930d7eeac3";
+        let mut route = route(&["http://pris.myc:4001"], Some("ai"));
+        route.remote_token_files.insert(node.into(), batty);
+        let target = Target {
+            base: reqwest::Url::parse("http://batty.myc:4040").unwrap(),
+            remote: true,
+            configured: false,
+            node: Some(node.into()),
+            attributes: BTreeMap::new(),
+        };
+        assert_eq!(
+            target_authorization(&route, &target, Some("Bearer local-only")).unwrap(),
+            Some("Bearer batty-key".into())
+        );
+    }
+
+    #[test]
+    fn a_replica_only_serves_models_it_advertises() {
+        let mut target = Target {
+            base: reqwest::Url::parse("http://batty.myc:4040").unwrap(),
+            remote: true,
+            configured: false,
+            node: None,
+            attributes: BTreeMap::new(),
+        };
+        target.attributes.insert(
+            "models".into(),
+            "or/deepseek/deepseek-v4.1-flash-1017 fpl/llm".into(),
+        );
+        assert!(supports_model(
+            &target,
+            Some("or/deepseek/deepseek-v4.1-flash-1017")
+        ));
+        assert!(supports_model(&target, Some("fpl/llm")));
+        assert!(!supports_model(&target, Some("deepseek-v4.1-flash")));
+        target.attributes.insert("models".into(), "*".into());
+        assert!(supports_model(&target, Some("deepseek-v4.1-flash")));
+        target.attributes.remove("models");
+        assert!(supports_model(&target, Some("anything")));
+    }
+
+    #[test]
     fn a_remote_credential_replaces_the_callers_for_remote_targets_only() {
         let dir = std::env::temp_dir().join(format!("mycelium-credential-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -1337,11 +1541,15 @@ mod tests {
             base: reqwest::Url::parse("https://ai.fpl.dev").unwrap(),
             remote: true,
             configured: true,
+            node: None,
+            attributes: BTreeMap::new(),
         };
         let local = Target {
             base: reqwest::Url::parse("http://127.0.0.1:4000").unwrap(),
             remote: false,
             configured: true,
+            node: None,
+            attributes: BTreeMap::new(),
         };
         assert_eq!(
             target_authorization(&route, &remote, caller).unwrap(),

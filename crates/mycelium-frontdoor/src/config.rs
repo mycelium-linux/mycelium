@@ -29,6 +29,14 @@ pub struct Route {
     /// service manager cannot pass an environment file (launchd).
     #[serde(default)]
     pub remote_token_file: Option<PathBuf>,
+    /// Per-node token files, keyed by the lease's `node_id`. Used for a
+    /// multi-replica service whose replicas have distinct local API keys.
+    #[serde(default)]
+    pub remote_token_files: std::collections::BTreeMap<String, PathBuf>,
+    /// Lease attribute that a discovered candidate must hold (for example
+    /// `capabilities=chat-completions`). Empty means no capability filter.
+    #[serde(default)]
+    pub required_capability: Option<String>,
     #[serde(default)]
     pub priority: i32,
     /// Require a verified Mycelium client certificate on this route.
@@ -277,6 +285,22 @@ impl FrontdoorConfig {
                     "route `{}` sets both remote_token_env and remote_token_file",
                     route.name
                 )));
+            }
+            if let Some(capability) = &route.required_capability {
+                if capability.trim().is_empty() || capability.len() > 128 {
+                    return Err(ConfigError::Validation(format!(
+                        "route `{}` has an invalid required_capability",
+                        route.name
+                    )));
+                }
+            }
+            for node in route.remote_token_files.keys() {
+                if node.len() != 64 || !node.chars().all(|c| c.is_ascii_hexdigit()) {
+                    return Err(ConfigError::Validation(format!(
+                        "route `{}` remote_token_files key must be a 64-hex node id",
+                        route.name
+                    )));
+                }
             }
         }
         if needs_discovery && self.mycelium_bin.is_none() {
