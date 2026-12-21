@@ -1,0 +1,6 @@
+{
+  "argv": ["python", "{resource_dir}/launch.py", "-f", "{connection_file}"],
+  "display_name": "Soil (provisional 17-test)",
+  "language": "soil",
+  "env": {}
+}
