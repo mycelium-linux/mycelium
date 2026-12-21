@@ -10,6 +10,48 @@ use mycelium_peer_protocol::identity::fleet_from_scope;
 use mycelium_peer_protocol::{AccessRecord, AccessStatement, ResourceDecision};
 use std::collections::BTreeSet;
 
+/// The serving action being authorized. The role is not an ambient capability:
+/// a viewer may read, while a mutation requires an editor grant on the exact
+/// resource subtree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResourceAction {
+    Read,
+    Write,
+}
+
+/// Evaluate a signed grant for one read or mutation action.
+///
+/// This is the narrow policy seam a VFS/Records serving path should call before
+/// touching bytes or metadata. It fails closed when the resource has no grant,
+/// the role is unknown, the grant is revoked, or the action exceeds the role.
+pub fn resource_action_decision(
+    record: &AccessRecord,
+    peer_fleets: &BTreeSet<String>,
+    resource: &str,
+    action: ResourceAction,
+    at: u64,
+    revoked: bool,
+) -> Result<ResourceDecision, String> {
+    let decision = resource_decision(record, peer_fleets, resource, at, revoked)?;
+    let role = decision.role.as_deref().unwrap_or("");
+    let allowed = match (role, action) {
+        ("viewer", ResourceAction::Read) => true,
+        ("editor", ResourceAction::Read | ResourceAction::Write) => true,
+        _ => false,
+    };
+    if allowed {
+        Ok(decision)
+    } else {
+        Err(format!(
+            "role-{role}-denied-{}",
+            match action {
+                ResourceAction::Read => "read",
+                ResourceAction::Write => "write",
+            }
+        ))
+    }
+}
+
 /// Evaluate one already-retained signed access record for an authenticated peer.
 ///
 /// `peer_fleets` is the verified fleet set from the peer's membership proofs.
@@ -124,6 +166,104 @@ mod tests {
         assert_eq!(
             resource_decision(&record, &home, "vfs:desktop/fpl/projects/a", 15, false).unwrap_err(),
             "grant-fleet-not-authenticated"
+        );
+    }
+
+    #[test]
+    fn viewer_reads_but_cannot_mutate_and_editor_is_subtree_scoped() {
+        let viewer = grant(
+            vec!["fleet:fpl"],
+            BTreeMap::from([("vfs:desktop/fpl/projects/".into(), "viewer".into())]),
+        );
+        let editor = grant(vec!["fleet:fpl"], roles());
+        let fpl = BTreeSet::from(["fpl".into()]);
+        assert!(resource_action_decision(
+            &viewer,
+            &fpl,
+            "vfs:desktop/fpl/projects/a",
+            ResourceAction::Read,
+            15,
+            false
+        )
+        .is_ok());
+        assert_eq!(
+            resource_action_decision(
+                &viewer,
+                &fpl,
+                "vfs:desktop/fpl/projects/a",
+                ResourceAction::Write,
+                15,
+                false
+            )
+            .unwrap_err(),
+            "role-viewer-denied-write"
+        );
+        assert!(resource_action_decision(
+            &editor,
+            &fpl,
+            "vfs:desktop/fpl/projects/a",
+            ResourceAction::Write,
+            15,
+            false
+        )
+        .is_ok());
+        assert_eq!(
+            resource_action_decision(
+                &editor,
+                &fpl,
+                "vfs:desktop/home/projects/a",
+                ResourceAction::Write,
+                15,
+                false
+            )
+            .unwrap_err(),
+            "no-matching-resource-grant"
+        );
+    }
+
+    #[test]
+    fn revocation_expiry_and_unknown_role_fail_closed_for_actions() {
+        let editor = grant(vec!["fleet:fpl"], roles());
+        let fpl = BTreeSet::from(["fpl".into()]);
+        assert_eq!(
+            resource_action_decision(
+                &editor,
+                &fpl,
+                "vfs:desktop/fpl/projects/a",
+                ResourceAction::Write,
+                15,
+                true
+            )
+            .unwrap_err(),
+            "grant-revoked"
+        );
+        assert_eq!(
+            resource_action_decision(
+                &editor,
+                &fpl,
+                "vfs:desktop/fpl/projects/a",
+                ResourceAction::Write,
+                20,
+                false
+            )
+            .unwrap_err(),
+            "grant-expired"
+        );
+        let unknown = grant(
+            vec!["fleet:fpl"],
+            BTreeMap::from([("vfs:desktop/fpl/projects/".into(), "admin".into())]),
+        );
+        assert_eq!(
+            resource_action_decision(
+                &unknown,
+                &fpl,
+                "vfs:desktop/fpl/projects/a",
+                ResourceAction::Read,
+                15,
+                false
+            )
+            .unwrap_err(),
+            "role-admin-denied-read"
         );
     }
 
