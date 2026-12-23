@@ -1,5 +1,6 @@
 mod env;
 mod file;
+mod fpl_auth;
 mod memory;
 
 use std::fmt;
@@ -10,6 +11,7 @@ use crate::GeodeError;
 
 pub use env::EnvBackend;
 pub use file::FileBackend;
+pub use fpl_auth::{BridgeMapping, FplAuthBridgeBackend};
 pub use memory::MemoryBackend;
 
 /// One stored item: the secret plus its non-secret description.
