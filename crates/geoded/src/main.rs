@@ -26,7 +26,9 @@ use std::time::Duration;
 
 use anyhow::{bail, ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use geode::{FileBackend, GeodeRef, NewCredential, Purpose, SecretBytes, Store};
+use geode::{
+    FileBackend, FplAuthBridgeBackend, GeodeRef, NewCredential, Purpose, SecretBytes, Store,
+};
 use rand_core::{OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 
@@ -61,7 +63,22 @@ fn main() -> Result<()> {
             .with_context(|| format!("create store directory {}", parent.display()))?;
     }
     let backend = FileBackend::open(&options.store, key)?;
-    let store = Arc::new(Store::new(backend));
+    // FPL-auth bridge provider: purpose-scoped virtual references resolve to
+    // FPL-auth managed source entries. Empty config = passthrough.
+    let mappings = match &options.fpl_auth_bridge_config {
+        Some(path) => {
+            let json = std::fs::read_to_string(path)
+                .with_context(|| format!("read fpl-auth bridge config {}", path.display()))?;
+            FplAuthBridgeBackend::<FileBackend>::mappings_from_json(&json)?
+        }
+        None => Vec::new(),
+    };
+    let bridge = FplAuthBridgeBackend::new(backend, mappings)?;
+    eprintln!(
+        "geoded: fpl-auth bridge mappings {}",
+        bridge.mapping_count()
+    );
+    let store = Arc::new(Store::new(bridge));
     if let Some(reference) = &options.put {
         let reference = GeodeRef::parse(reference)?;
         let purpose = Purpose::parse(
@@ -104,7 +121,7 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-fn handle(stream: UnixStream, store: &Store<FileBackend>) -> Result<()> {
+fn handle(stream: UnixStream, store: &Store<FplAuthBridgeBackend<FileBackend>>) -> Result<()> {
     let uid = peer_uid(&stream).context("read peer credentials")?;
     if uid != unsafe { libc::getuid() } {
         write_response(
@@ -150,7 +167,7 @@ fn handle(stream: UnixStream, store: &Store<FileBackend>) -> Result<()> {
     write_response(&stream, &response)
 }
 
-fn lease(store: &Store<FileBackend>, request: Request) -> Response {
+fn lease(store: &Store<FplAuthBridgeBackend<FileBackend>>, request: Request) -> Response {
     let Request::Lease {
         reference,
         purpose,
@@ -197,6 +214,7 @@ struct Options {
     init: bool,
     put: Option<String>,
     purpose: Option<String>,
+    fpl_auth_bridge_config: Option<PathBuf>,
 }
 
 impl Options {
@@ -208,6 +226,7 @@ impl Options {
             init: false,
             put: None,
             purpose: None,
+            fpl_auth_bridge_config: None,
         };
         let mut args = std::env::args().skip(1);
         while let Some(arg) = args.next() {
@@ -218,6 +237,10 @@ impl Options {
                 "--init" => options.init = true,
                 "--put" => options.put = Some(next(&mut args, "--put")?),
                 "--purpose" => options.purpose = Some(next(&mut args, "--purpose")?),
+                "--fpl-auth-bridge-config" => {
+                    options.fpl_auth_bridge_config =
+                        Some(next(&mut args, "--fpl-auth-bridge-config")?.into())
+                }
                 other => bail!("unknown argument {other}"),
             }
         }
