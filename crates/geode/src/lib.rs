@@ -29,7 +29,8 @@ mod sync;
 
 pub use audit::{AuditEvent, AuditLog, AuditOutcome, DenyReason};
 pub use backend::{
-    Backend, EnvBackend, FileBackend, MemoryBackend, StoredRecord, UnsupportedBackend,
+    Backend, BridgeMapping, EnvBackend, FileBackend, FplAuthBridgeBackend, MemoryBackend,
+    StoredRecord, UnsupportedBackend,
 };
 pub use broker::{BrokerClient, DEFAULT_LEASE, DEFAULT_SOCKET};
 pub use clock::{Clock, ManualClock, SharedClock, SystemClock};
