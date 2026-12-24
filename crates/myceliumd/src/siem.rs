@@ -414,11 +414,13 @@ async fn deliver(config: &SinkConfig, records: &[ExportRecord]) -> Result<(), An
             password_env,
             ..
         } => {
-            use rumqttc::{AsyncClient, Event, Incoming, MqttOptions, QoS, Transport};
+            use rumqttc::{
+                AsyncClient, Event, Incoming, MqttOptions, QoS, TlsConfiguration, Transport,
+            };
             let mut options = MqttOptions::new(client_id, host, *port);
             options.set_keep_alive(std::time::Duration::from_secs(30));
             if *tls {
-                options.set_transport(Transport::tls_with_default_config());
+                options.set_transport(Transport::tls_with_config(TlsConfiguration::Native));
             }
             if let (Some(username), Some(password)) = (username_env, password_env) {
                 options.set_credentials(

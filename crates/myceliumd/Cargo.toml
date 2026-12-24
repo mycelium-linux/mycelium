@@ -40,7 +40,10 @@ serde_json.workspace = true
 semver.workspace = true
 tokio.workspace = true
 reqwest.workspace = true
-rumqttc = "0.25"
+# rumqttc use-rustls pins rustls-webpki ^0.102.8 (high 8.7, no upstream
+# release on 0.103); native-tls removes the 0.102 tree entirely. The
+# rest of the workspace stays on rustls 0.23 / webpki 0.103.
+rumqttc = { version = "0.25", default-features = false, features = ["use-native-tls"] }
 tokio-rustls.workspace = true
 rustls.workspace = true
 rustls-pemfile.workspace = true
