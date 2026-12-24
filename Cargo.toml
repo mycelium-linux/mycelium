@@ -37,7 +37,7 @@ indexmap = { version = "2", features = ["serde"] }
 jsonwebtoken = "9"
 memchr = "2"
 sha2 = "0.10"
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "form", "query"] }
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "io-util", "net", "time", "process"] }
 tokio-rustls = "0.26"
