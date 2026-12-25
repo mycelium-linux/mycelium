@@ -1,0 +1,11 @@
+[package]
+name = "mycelium-vfs-raw"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Allowlist-only raw VFS byte route for vfs.myc (CORS, deny-by-default)"
+
+[[bin]]
+name = "mycelium-vfs-raw"
+path = "src/main.rs"
