@@ -35,7 +35,8 @@ fn validate(observation: &ServiceObservation, node: &str) -> Result<(), String> 
         return Err("invalid application lease identity, owner or validity".into());
     }
     let mut names = BTreeSet::new();
-    if observation.value.names.len() > 8
+    if observation.value.names.is_empty()
+        || observation.value.names.len() > 8
         || !observation
             .value
             .names
@@ -96,15 +97,42 @@ pub fn observe(bytes: &[u8], node: &str, now: u64) -> Result<Vec<Observation>, S
     let mut claimed = BTreeSet::new();
     let mut observations = Vec::new();
     for observation in document.observations {
-        validate(&observation, node)?;
+        // Per-lease fail-closed: one invalid, foreign, duplicate or future
+        // lease must not poison ingestion of every other lease in the file.
+        // (2026-12-25: a foreign-observer spotify lease + empty-names leases
+        // on agora-one silently froze its whole catalog entry for 3 days;
+        // a duplicate hysteresis claim did the same on batty.) The bad
+        // lease is skipped and never announced; valid leases still ingest.
+        if let Err(error) = validate(&observation, node) {
+            eprintln!(
+                "myceliumd: skipping application lease {}: {error}",
+                observation.service_id.0
+            );
+            continue;
+        }
+        if observation
+            .value
+            .names
+            .iter()
+            .any(|name| claimed.contains(name))
+        {
+            eprintln!(
+                "myceliumd: skipping application lease {}: name already claimed",
+                observation.service_id.0
+            );
+            continue;
+        }
+        if seen.contains(&observation.service_id) || observation.observed_at > now {
+            eprintln!(
+                "myceliumd: skipping duplicate or future application lease {}",
+                observation.service_id.0
+            );
+            continue;
+        }
         for name in &observation.value.names {
-            if !claimed.insert(name.clone()) {
-                return Err(format!("two application leases claim `{name}`"));
-            }
+            claimed.insert(name.clone());
         }
-        if !seen.insert(observation.service_id.clone()) || observation.observed_at > now {
-            return Err("duplicate or future application owner lease".into());
-        }
+        seen.insert(observation.service_id.clone());
         if !observation.is_fresh_at(now) {
             continue;
         }
@@ -212,7 +240,7 @@ mod tests {
         serde_json::json!({"schema_version":1,"observations":[{
             "schema_version":1,"service_id":"service/peer/application/test","observed_at":100,"expires_at":160,
             "provenance":{"provider":"application","observer":"peer"},"confidence":"strong",
-            "value":{"kind":"unibus-gateway","endpoints":["http://127.0.0.1:9000"],"attributes":{"node_id":"peer"}}
+            "value":{"kind":"unibus-gateway","names":["test"],"endpoints":["http://127.0.0.1:9000"],"attributes":{"node_id":"peer"}}
         }]})
     }
     #[test]
@@ -227,8 +255,10 @@ mod tests {
         assert!(result.value.endpoints.contains("http://127.0.0.1:9000"));
         assert_eq!(result.provenance.observer, "peer");
         assert!(observe(&bytes, "peer", 160).unwrap().is_empty());
-        assert!(observe(&bytes, "other", 100).is_err());
-        assert!(observe(&bytes, "peer", 99).is_err());
+        // Foreign-observer and future leases are skipped, never announced,
+        // and do not poison the rest of the document.
+        assert!(observe(&bytes, "other", 100).unwrap().is_empty());
+        assert!(observe(&bytes, "peer", 99).unwrap().is_empty());
     }
     #[test]
     fn application_lease_survives_topology_serialization_and_catalog_projection() {
@@ -246,15 +276,22 @@ mod tests {
         assert!(project(&ad).is_err());
     }
     #[test]
-    fn credentials_duplicate_ids_and_oversized_documents_fail() {
+    fn bad_leases_are_skipped_and_oversized_documents_fail() {
         let mut doc = document();
         doc["observations"][0]["value"]["endpoints"] =
             serde_json::json!(["http://user:password@host.test/"]);
-        assert!(observe(&serde_json::to_vec(&doc).unwrap(), "peer", 100).is_err());
+        assert!(observe(&serde_json::to_vec(&doc).unwrap(), "peer", 100)
+            .unwrap()
+            .is_empty());
         let mut doc = document();
         let duplicate = doc["observations"][0].clone();
         doc["observations"].as_array_mut().unwrap().push(duplicate);
-        assert!(observe(&serde_json::to_vec(&doc).unwrap(), "peer", 100).is_err());
+        assert_eq!(
+            observe(&serde_json::to_vec(&doc).unwrap(), "peer", 100)
+                .unwrap()
+                .len(),
+            1
+        );
         assert!(observe(&vec![0; MAX_DOCUMENT_BYTES + 1], "peer", 100).is_err());
     }
     #[test]
@@ -297,12 +334,14 @@ mod tests {
             serde_json::json!(["a", "b", "c", "d", "e", "f", "g", "h", "i"]),
         ] {
             document["observations"][0]["value"]["names"] = names;
-            assert!(observe(&serde_json::to_vec(&document).unwrap(), "peer", 100).is_err());
+            assert!(observe(&serde_json::to_vec(&document).unwrap(), "peer", 100)
+                .unwrap()
+                .is_empty());
         }
     }
 
     #[test]
-    fn two_leases_in_one_document_cannot_claim_one_name() {
+    fn second_lease_claiming_one_name_is_skipped() {
         let mut document = document();
         document["observations"][0]["value"]["names"] = serde_json::json!(["files"]);
         let mut second = document["observations"][0].clone();
@@ -311,6 +350,11 @@ mod tests {
             .as_array_mut()
             .unwrap()
             .push(second);
-        assert!(observe(&serde_json::to_vec(&document).unwrap(), "peer", 100).is_err());
+        assert_eq!(
+            observe(&serde_json::to_vec(&document).unwrap(), "peer", 100)
+                .unwrap()
+                .len(),
+            1
+        );
     }
 }
