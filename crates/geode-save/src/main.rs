@@ -56,6 +56,11 @@ struct Config {
     /// Dev/test only: mint host-page tokens without an SSO identity header.
     allow_anonymous_host: bool,
     host_label: String,
+    /// Apple app identifiers (`<TeamID>.<bundle-id>`) published in the public
+    /// AASA `webcredentials` list for the Geode passkey RP (keys.fpl.dev).
+    /// Public identifiers only; the placeholder default keeps the route
+    /// verifiable until Avery supplies the real Team ID via --aasa-app-id.
+    aasa_app_ids: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -281,6 +286,7 @@ impl Config {
             allow_test_provider: false,
             allow_anonymous_host: false,
             host_label: "this host".into(),
+            aasa_app_ids: vec!["__TEAM_ID__.dev.fpl.geode".into()],
         };
         let mut args = std::env::args().skip(1);
         while let Some(arg) = args.next() {
@@ -303,6 +309,13 @@ impl Config {
                 "--allow-test-provider" => config.allow_test_provider = true,
                 "--allow-anonymous-host" => config.allow_anonymous_host = true,
                 "--host-label" => config.host_label = value("--host-label")?,
+                "--aasa-app-id" => {
+                    // First real app id replaces the placeholder default.
+                    if config.aasa_app_ids == ["__TEAM_ID__.dev.fpl.geode"] {
+                        config.aasa_app_ids.clear();
+                    }
+                    config.aasa_app_ids.push(value("--aasa-app-id")?);
+                }
                 other => return Err(format!("unknown argument {other}").into()),
             }
         }
@@ -374,6 +387,14 @@ fn route(request: HttpRequest, config: &Config, key: &[u8; 32]) -> HttpResponse 
         ("GET", "/health") => HttpResponse::json(
             200,
             &json!({"ok": true, "service": "geode-save", "provider": PROVIDER_ID}),
+        ),
+        // Public by design: Apple fetches AASA unauthenticated to bind the
+        // Geode app (webcredentials:keys.fpl.dev) to this RP. Contains only
+        // public app identifiers. Palisade exposes exactly this path without
+        // the SSO vouch; every other keys.fpl.dev route stays gated.
+        ("GET", "/.well-known/apple-app-site-association") => HttpResponse::json(
+            200,
+            &json!({"webcredentials": {"apps": config.aasa_app_ids}}),
         ),
         ("GET", "/") | ("GET", "/keys") => host_page(&request, config, key),
         ("GET", "/page.js") => HttpResponse::text(
