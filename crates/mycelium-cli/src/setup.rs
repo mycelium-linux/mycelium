@@ -58,7 +58,21 @@ pub async fn run(args: &[String]) -> Result<Vec<String>, String> {
         .map(|(endpoint, _, _, _)| endpoint.clone())
         .or_else(|| value(args, "--gateway").map(str::to_owned))
         .or_else(|| std::env::var("MYCELIUM_GATEWAY").ok())
-        .ok_or_else(|| "setup needs a pairing claim or --gateway HTTPS-URL".to_owned())?;
+        .ok_or_else(|| match claim {
+            // Legacy window: bare codes issued before unification redeem only
+            // with an explicit gateway, and self-expire within 7 days.
+            Some(code) if code.starts_with("MYC-") => {
+                "legacy bare MYC- code has no embedded endpoint: re-run with \
+                 --gateway HTTPS-URL, or mint a canonical MYC1 claim with `mycelium pair`"
+                    .to_owned()
+            }
+            Some(other) => format!(
+                "unrecognized claim format `{}`: setup accepts canonical MYC1- pairing \
+                 claims from `mycelium pair`",
+                other.chars().take(12).collect::<String>()
+            ),
+            None => "setup needs a pairing claim or --gateway HTTPS-URL".to_owned(),
+        })?;
     if gateway.starts_with("iroh-pair:") && !cfg!(feature = "iroh-sync") {
         return Err("Iroh enrollment requires a binary built with --features iroh-sync".into());
     }

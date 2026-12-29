@@ -79,7 +79,7 @@ and key `14f5…`; `mycelium doctor` runs.
 
 ## Device enrollment
 
-- Claims come from `mycelium invite create --kind peer --name … --write` on an
+- Claims come from the one producer `mycelium pair --kind peer …` (MYC1 claim; `invite create` is a deprecated alias) on an
   already-enrolled device, redeemed with `mycelium setup --claim …`.
 - That command needs fleet authority; it is an owner action. A founder cannot
   self-enrol, by design.

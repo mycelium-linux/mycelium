@@ -7,7 +7,18 @@ pub async fn run(args: &[String]) -> Result<Vec<String>, String> {
         "peer" => crate::invite::InvitationKind::Peer,
         value => return Err(format!("unknown pairing kind `{value}`")),
     };
+    let no_serve = args.iter().any(|argument| argument == "--no-serve");
+    if no_serve && value(args, "--advertise").is_none() {
+        return Err(
+            "pair --no-serve pre-mints for a standing gateway and requires --advertise URL \
+             (the redeem endpoint embedded in the MYC1 claim)"
+                .into(),
+        );
+    }
     let use_iroh = args.iter().any(|argument| argument == "--iroh");
+    if no_serve && use_iroh {
+        return Err("--no-serve is HTTP standing-gateway pre-mint; omit --iroh".into());
+    }
     if use_iroh && !cfg!(feature = "iroh-sync") {
         return Err("Iroh enrollment requires a binary built with --features iroh-sync".into());
     }
@@ -44,7 +55,8 @@ pub async fn run(args: &[String]) -> Result<Vec<String>, String> {
         .unwrap_or_else(|| myceliumd::home_dir().join("ssh/user_ca"));
     let issues_access = kind == crate::invite::InvitationKind::Access
         || args.iter().any(|argument| argument == "--unix-user");
-    if issues_access && !ca.is_file() {
+    // --no-serve mints only; the standing gateway holds the CA, not this host.
+    if issues_access && !no_serve && !ca.is_file() {
         return Err(format!(
             "SSH CA private key {} does not exist; pass --ca or select the authority MYCELIUM_HOME",
             ca.display()
@@ -54,6 +66,7 @@ pub async fn run(args: &[String]) -> Result<Vec<String>, String> {
         .map(PathBuf::from)
         .unwrap_or_else(crate::enroll::default_ca);
     if kind == crate::invite::InvitationKind::Peer
+        && !no_serve
         && (!enrollment_ca.join("ca.pem").is_file() || !enrollment_ca.join("ca-key.pem").is_file())
     {
         return Err(format!(
@@ -70,7 +83,7 @@ pub async fn run(args: &[String]) -> Result<Vec<String>, String> {
     // times out with nothing to explain why. Opt out with --no-public-relays
     // only when both ends are known to share a reachable network.
     let public_relays = !args.iter().any(|argument| argument == "--no-public-relays");
-    create_args.retain(|argument| argument != "--no-public-relays");
+    create_args.retain(|argument| argument != "--no-public-relays" && argument != "--no-serve");
     if value(args, "--invite-store").is_none() {
         create_args.extend([
             "--invite-store".to_owned(),
@@ -105,6 +118,12 @@ pub async fn run(args: &[String]) -> Result<Vec<String>, String> {
     )?;
     println!("Pairing claim: {claim}");
     println!("Expires: {}", created.expires_at);
+    if no_serve {
+        return Ok(vec![format!(
+            "pre-minted {} use(s); redeem via standing gateway {advertise}, no listener started",
+            created.uses
+        )]);
+    }
     println!("Waiting for one redemption at {advertise} ...");
     crate::oidc_gateway::serve_pairing(
         listen,
@@ -133,7 +152,7 @@ fn local_ip() -> Option<IpAddr> {
     socket.local_addr().ok().map(|address| address.ip())
 }
 
-fn validate_advertise(value: &str) -> Result<(), String> {
+pub(crate) fn validate_advertise(value: &str) -> Result<(), String> {
     let url =
         reqwest::Url::parse(value).map_err(|error| format!("invalid advertise URL: {error}"))?;
     if url.scheme() == "https" {

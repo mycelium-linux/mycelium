@@ -86,9 +86,42 @@ struct PairClaim {
     kind: InvitationKind,
 }
 
+/// Deprecated alias for the one canonical producer, `mycelium pair`.
+/// Historically this printed the bare inner `MYC-…` code with no endpoint
+/// and no listener, so `setup --claim` rejected it. It now mints the same
+/// `MYC1-…` pairing claim `pair --no-serve` emits, and fails loud with the
+/// replacement command when no redeem endpoint is named. Bare-code redeem
+/// in `setup --gateway` remains only for already-issued codes (<=7d TTL).
 pub(crate) fn run(args: &[String]) -> Result<Vec<String>, String> {
     match args.first().map(String::as_str) {
-        Some("create") => render_created(create(args)?),
+        Some("create") => {
+            let endpoint = value(args, "--advertise").or_else(|| value(args, "--gateway"));
+            let Some(endpoint) = endpoint else {
+                return Err(
+                    "`invite create` is deprecated and no longer prints a bare MYC- code; \
+                     use the one producer: `mycelium pair --name NAME --unix-user USER` \
+                     (serves redemption), or add `--advertise https://gateway.example` \
+                     here / `pair --no-serve --advertise URL` to pre-mint for a standing gateway"
+                        .into(),
+                );
+            };
+            crate::pair::validate_advertise(endpoint)?;
+            let name = required(args, "--name")?.to_owned();
+            let kind = match value(args, "--kind").unwrap_or("access") {
+                "access" => InvitationKind::Access,
+                "peer" => InvitationKind::Peer,
+                value => return Err(format!("unknown invitation kind `{value}`")),
+            };
+            let created = create(args)?;
+            let claim = encode_pair_claim(endpoint, &created.code, &name, kind)?;
+            Ok(vec![
+                "deprecated: `invite create` is an alias for `mycelium pair --no-serve`".into(),
+                format!("Pairing claim: {claim}"),
+                format!("Invitation: {}", created.id),
+                format!("Expires: {}", created.expires_at),
+                format!("Uses: {}", created.uses),
+            ])
+        }
         Some(action) => Err(format!("unknown invite action `{action}`")),
         None => Err("invite needs create".into()),
     }
@@ -166,15 +199,6 @@ pub(crate) fn create(args: &[String]) -> Result<CreatedInvitation, String> {
         expires_at: now.saturating_add(ttl),
         uses,
     })
-}
-
-fn render_created(created: CreatedInvitation) -> Result<Vec<String>, String> {
-    Ok(vec![
-        format!("Claim code: {}", created.code),
-        format!("Invitation: {}", created.id),
-        format!("Expires: {}", created.expires_at),
-        format!("Uses: {}", created.uses),
-    ])
 }
 
 pub(crate) fn encode_pair_claim(
@@ -418,5 +442,53 @@ mod tests {
         assert_eq!(decoded.1, "MYC-SECRET");
         assert_eq!(decoded.2, "james");
         assert_eq!(decoded.3, InvitationKind::Peer);
+    }
+}
+
+#[cfg(test)]
+mod one_producer_tests {
+    use super::*;
+
+    fn args(store: &Path, extra: &[&str]) -> Vec<String> {
+        let mut base = vec![
+            "create".to_owned(),
+            "--name".into(),
+            "alice".into(),
+            "--unix-user".into(),
+            "alice".into(),
+            "--invite-store".into(),
+            store.to_string_lossy().into_owned(),
+            "--write".into(),
+        ];
+        base.extend(extra.iter().map(|value| value.to_string()));
+        base
+    }
+
+    #[test]
+    fn invite_create_alias_emits_canonical_myc1_claim() {
+        let dir = std::env::temp_dir().join(format!("mycelium-one-producer-{}", std::process::id()));
+        let store = dir.join("invites.json");
+        let lines = run(&args(&store, &["--advertise", "https://pair.example.test"])).unwrap();
+        let claim = lines
+            .iter()
+            .find_map(|line| line.strip_prefix("Pairing claim: "))
+            .expect("canonical claim line");
+        assert!(claim.starts_with("MYC1-"), "one format only: {claim}");
+        let (endpoint, secret, name, kind) = decode_pair_claim(claim).unwrap().unwrap();
+        assert_eq!(endpoint, "https://pair.example.test");
+        assert!(secret.starts_with("MYC-"));
+        assert_eq!(name, "alice");
+        assert_eq!(kind, InvitationKind::Access);
+        assert!(lines.iter().all(|line| !line.starts_with("Claim code:")));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn invite_create_without_endpoint_fails_with_replacement() {
+        let dir = std::env::temp_dir().join(format!("mycelium-one-producer-bare-{}", std::process::id()));
+        let store = dir.join("invites.json");
+        let error = run(&args(&store, &[])).unwrap_err();
+        assert!(error.contains("mycelium pair"), "{error}");
+        assert!(!store.exists(), "no invitation minted on migration error");
     }
 }

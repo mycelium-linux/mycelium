@@ -31,7 +31,7 @@ Access to fleet services comes from your enrolled node identity and from
 2. **An enrollment claim per machine**, minted on an already-enrolled device by
    someone with fleet authority:
    ```sh
-   mycelium invite create --kind peer --name FOUNDER-MAC --site SITE --write
+   mycelium pair --kind peer --iroh --qr --name FOUNDER-MAC --site SITE
    ```
    Treat the claim like a temporary password: one use, short TTL, delivered out
    of band. Do not put it in a ticket, a repo, or a chat log.
