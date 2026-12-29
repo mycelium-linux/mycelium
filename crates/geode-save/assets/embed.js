@@ -1,35 +1,33 @@
 (() => {
   const ancestors = (document.body.dataset.ancestors || '').split(/\s+/).filter(Boolean);
-  const hashParams = new URLSearchParams(location.hash.slice(1));
-  const token = hashParams.get('token') || '';
-  const wantedProvider = hashParams.get('provider') || '';
+  const hash = new URLSearchParams(location.hash.slice(1));
+  const pair = hash.get('mode') === 'pair';
   const form = document.getElementById('save-form');
+  const usernameInput = document.getElementById('username');
   const secretInput = document.getElementById('secret');
-  const providerInput = document.getElementById('provider');
-  const labelInput = document.getElementById('label');
   const submit = document.getElementById('submit');
   const status = document.getElementById('status');
   let parentOrigin = null;
-  if (wantedProvider && [...providerInput.options].some((o) => o.value === wantedProvider)) {
-    providerInput.value = wantedProvider;
-    labelInput.value = providerInput.selectedOptions[0].textContent;
+
+  if (pair) {
+    document.getElementById('username-label').classList.remove('hidden');
+    document.getElementById('secret-label').textContent = 'Password';
+    submit.textContent = 'Save & next →';
+    usernameInput.required = true;
+    setTimeout(() => usernameInput.focus(), 60);
+  } else {
+    setTimeout(() => secretInput.focus(), 60);
   }
-  providerInput.addEventListener('change', () => {
-    labelInput.value = providerInput.selectedOptions[0].textContent;
-  });
 
   function setStatus(text, tone) {
-    status.textContent = text;
+    status.textContent = text || '';
     status.className = 'status' + (tone ? ' ' + tone : '');
   }
-
   function sendToParent(payload) {
-    if (window.parent === window) return false;
-    if (!parentOrigin) return false;
+    if (window.parent === window || !parentOrigin) return false;
     window.parent.postMessage(payload, parentOrigin);
     return true;
   }
-
   window.addEventListener('message', (event) => {
     if (event.source !== window.parent) return;
     if (!event.data || event.data.type !== 'geode-secure-save:hello') return;
@@ -38,48 +36,46 @@
     window.parent.postMessage({ type: 'geode-secure-save:ready' }, parentOrigin);
   });
 
+  async function saveOne(token, provider, secret) {
+    const response = await fetch('/api/save', {
+      method: 'POST', credentials: 'same-origin', cache: 'no-store',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token, provider, secret }),
+    });
+    const data = await response.json().catch(() => ({ ok: false, error: 'unreadable response' }));
+    if (!response.ok || !data.ok) throw new Error(data.error || 'Save failed');
+    return data;
+  }
+
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
-    if (!token) {
-      setStatus('Missing secure-save capability token. Reopen the widget from the host page.', 'error');
-      return;
-    }
-    const secret = secretInput.value;
-    secretInput.value = '';
-    if (!secret) {
-      setStatus('Enter the secret key first.', 'error');
-      return;
-    }
     submit.disabled = true;
-    setStatus('Saving to Geode…', '');
+    setStatus('Saving to Geode…');
     try {
-      const response = await fetch('/api/save', {
-        method: 'POST',
-        credentials: 'same-origin',
-        cache: 'no-store',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          token,
-          provider: providerInput.value,
-          label: labelInput.value,
-          secret,
-        }),
-      });
-      const data = await response.json().catch(() => ({ ok: false, error: 'unreadable response' }));
-      if (!response.ok || !data.ok) {
-        const message = data.error || 'Save failed';
-        setStatus(message, 'error');
-        sendToParent({ type: 'geode-secure-save:result', ok: false, error: message });
-        return;
+      let result;
+      if (pair) {
+        const username = usernameInput.value.trim();
+        const password = secretInput.value;
+        if (!username || !password) throw new Error('Enter both username and password.');
+        await saveOne(hash.get('utoken') || '', hash.get('uprovider') || '', username);
+        try {
+          result = await saveOne(hash.get('ptoken') || '', hash.get('pprovider') || '', password);
+        } catch (e) {
+          throw new Error('Username saved, password failed: ' + e.message);
+        }
+        usernameInput.value = '';
+      } else {
+        const token = hash.get('token') || '';
+        if (!token) throw new Error('Missing secure-save capability token. Reopen from the host page.');
+        result = await saveOne(token, hash.get('provider') || '', secretInput.value);
       }
-      const meta = data.metadata || {};
-      const detail = `${meta.action || 'saved'} · ${data.handle}${meta.loki_credential_present === true ? ' · Loki credential_present=true' : ''}`;
-      setStatus('Saved. ' + detail, 'ok');
-      sendToParent({ type: 'geode-secure-save:result', ok: true, handle: data.handle, metadata: meta });
-    } catch (_) {
-      setStatus('Save failed: the Geode save service is unreachable.', 'error');
-      sendToParent({ type: 'geode-secure-save:result', ok: false, error: 'Geode save service unreachable' });
-    } finally {
+      secretInput.value = '';
+      setStatus('Saved ✓', 'ok');
+      sendToParent({ type: 'geode-secure-save:result', ok: true, handle: result.handle, metadata: result.metadata || {} });
+    } catch (e) {
+      const message = e && e.message ? e.message : 'Save failed';
+      setStatus(message, 'error');
+      sendToParent({ type: 'geode-secure-save:result', ok: false, error: message });
       submit.disabled = false;
     }
   });

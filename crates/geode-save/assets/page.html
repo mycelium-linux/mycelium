@@ -40,7 +40,7 @@ li.item.missing { background:var(--panel); border-color:var(--line); }
 .detail .sub { color:var(--muted); font-size:13px; margin:0 0 20px; }
 label { display:grid; gap:6px; font-size:12px; color:var(--muted); margin-bottom:14px; max-width:560px; }
 select { width:100%; min-height:44px; border:1px solid var(--line); border-radius:10px; background:var(--panel2); color:var(--text); padding:10px 12px; font:inherit; }
-iframe { width:100%; max-width:560px; height:430px; border:1px solid var(--line); border-radius:12px; background:var(--panel); }
+iframe { width:100%; max-width:560px; height:252px; border:1px solid var(--line); border-radius:12px; background:var(--panel); }
 .status { margin-top:14px; max-width:560px; padding:11px 13px; border:1px solid var(--line); border-radius:10px; color:var(--muted); font-size:12.5px; overflow-wrap:anywhere; }
 .status[data-tone="ok"] { color:var(--ok); }
 .status[data-tone="error"] { color:var(--danger); }
@@ -51,7 +51,7 @@ iframe { width:100%; max-width:560px; height:430px; border:1px solid var(--line)
 <div class="shell">
   <aside class="rail">
     <div class="logo"><span class="ring">◎</span>GEODE</div>
-    <div class="vault"><b>__HOST__ vault</b><span>__TOTAL_COUNT__ entries · __MISSING_COUNT__ need secret</span></div>
+    <div class="vault"><b>__HOST__ vault</b><span>__TOTAL_COUNT__ entries · __PRESENCE_SUMMARY__</span></div>
     <nav class="nav">
       <span class="on">All items <em>__TOTAL_COUNT__</em></span>
       <span>Needs secret <em>__MISSING_COUNT__</em></span>

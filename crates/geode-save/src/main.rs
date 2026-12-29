@@ -27,6 +27,8 @@ const EMBED_JS: &str = include_str!("../assets/embed.js");
 const HOST_JS: &str = include_str!("../assets/secure-save.js");
 const PAGE_HTML: &str = include_str!("../assets/page.html");
 const PAGE_JS: &str = include_str!("../assets/page.js");
+const WIZARD_HTML: &str = include_str!("../assets/wizard.html");
+const WIZARD_JS: &str = include_str!("../assets/wizard.js");
 
 const PROVIDER_ID: &str = "command-code-goat";
 const REFERENCE: &str = "geode://fungos/command-code-goat/key";
@@ -241,8 +243,20 @@ fn host_page(request: &HttpRequest, config: &Config, key: &[u8; 32]) -> HttpResp
             (provider, presence, rotated)
         })
         .collect();
-    entries.sort_by_key(|(_, presence, _)| match presence { Some(false) => 0, None => 1, Some(true) => 2 });
-    let missing = entries.iter().filter(|(_, presence, _)| *presence == Some(false)).count();
+    let queued = queue_ids(&request.query);
+    entries.sort_by_key(|(provider, presence, _)| {
+        if queued.iter().any(|q| q == &provider.id) && *presence != Some(true) { 0 }
+        else { match presence { Some(false) => 1, None => 2, Some(true) => 3 } }
+    });
+    let missing = entries.iter().filter(|(provider, presence, _)| {
+        *presence == Some(false) || (queued.iter().any(|q| q == &provider.id) && *presence != Some(true))
+    }).count();
+    let unknown = entries.iter().filter(|(_, presence, _)| presence.is_none()).count();
+    let presence_summary = if unknown > 0 {
+        format!("{missing} need secret · {unknown} presence unknown")
+    } else {
+        format!("{missing} need secret")
+    };
     let mut options = String::new();
     let mut tokens = serde_json::Map::new();
     let mut rows = String::new();
@@ -261,7 +275,7 @@ fn host_page(request: &HttpRequest, config: &Config, key: &[u8; 32]) -> HttpResp
             html_attr(&provider.label),
             html_attr(&provider.reference),
             match presence { Some(true) => "present", Some(false) => "missing", None => "unknown" },
-            match presence { Some(true) => "present", Some(false) => "missing", None => "unknown" },
+            match presence { Some(true) => "present", Some(false) => "needs secret", None => "unknown" },
         ));
         let _ = rotated;
     }
@@ -276,12 +290,133 @@ fn host_page(request: &HttpRequest, config: &Config, key: &[u8; 32]) -> HttpResp
         .replace("__PROVIDER_OPTIONS__", &options)
         .replace("__INVENTORY_ROWS__", &rows)
         .replace("__MISSING_COUNT__", &missing.to_string())
+        .replace("__PRESENCE_SUMMARY__", &presence_summary)
         .replace("__TOTAL_COUNT__", &entries.len().to_string())
         .replace("__EMBED_ORIGIN__", &html_attr(&embed_origin))
         .replace("__TOKENS_JSON__", &Value::Object(tokens).to_string());
     HttpResponse::text(200, "text/html; charset=utf-8", html).with_header(format!(
         "Content-Security-Policy: default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; frame-src {embed_origin}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
     ))
+}
+
+fn queue_ids(query: &str) -> Vec<String> {
+    for pair in query.split('&') {
+        if let Some((k, v)) = pair.split_once('=') {
+            if k == "queue" || k == "provider" {
+                return v.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect();
+            }
+        }
+    }
+    Vec::new()
+}
+
+fn gear_meta(prefix: &str) -> (&'static str, &'static str, &'static str, &'static str) {
+    // (title, kind, brand, unlocks) — brand honesty: only grounded brands.
+    match prefix {
+        "router-admin" => ("Router", "router", "Router admin", "Unlocks DHCP reservations + PXE options for genesis provisioning."),
+        "switch-admin" => ("Switch", "switch", "Netgear switch admin", "Unlocks VLAN + port config for the genesis network and iLO reachability."),
+        "deckard-ilo" => ("Deckard iLO", "ilo", "HPE iLO", "Unlocks Deckard power state, console, and Redfish."),
+        _ => ("Credential", "key", "Credential", "Saved into the Geode vault on this host."),
+    }
+}
+
+/// One-link wizard: simple card per device (username+password together),
+/// no dropdown, no vault shell. Secret fields stay in the embed iframe.
+fn wizard_page(request: &HttpRequest, config: &Config, key: &[u8; 32]) -> HttpResponse {
+    let actor = match identity(request) {
+        Some(actor) => actor,
+        None if config.allow_anonymous_host => "anonymous (dev)".to_string(),
+        None => {
+            let accept_html = request.headers.get("accept").map(|v| v.contains("text/html")).unwrap_or(false);
+            let already = request.headers.get("cookie").map(|v| v.contains("geode_sso_redirect=1")).unwrap_or(false);
+            if accept_html && !already {
+                let redirect = format!("{}/wizard?{}", config.public_origin.trim_end_matches('/'), request.query);
+                let login = format!(
+                    "https://sso.fpl.dev/login?reauth=1&scope=mcp%3Aread&redirect={}",
+                    redirect.replace(':', "%3A").replace('/', "%2F").replace('?', "%3F").replace('=', "%3D").replace(',', "%2C").replace('&', "%26")
+                );
+                return HttpResponse::text(302, "text/html; charset=utf-8", "302 Found: redirecting to sign in")
+                    .with_header(format!("Location: {login}"))
+                    .with_header("Set-Cookie: geode_sso_redirect=1; Path=/; Max-Age=300; Secure; HttpOnly; SameSite=Lax");
+            }
+            return HttpResponse::text(401, "text/html; charset=utf-8",
+                "<!doctype html><title>Geode</title><p>SSO required. Open this page through the FPL ingress so your identity is vouched.</p>");
+        }
+    };
+    let providers = load_providers(config);
+    let by_id: HashMap<&str, &Provider> = providers.iter().map(|p| (p.id.as_str(), p)).collect();
+    let mut ids = queue_ids(&request.query);
+    if ids.is_empty() {
+        ids = ["router-admin-username","router-admin-password","switch-admin-username","switch-admin-password","deckard-ilo-username","deckard-ilo-password"]
+            .iter().map(|s| s.to_string()).collect();
+    }
+    // Group -username/-password pairs, preserving queue order.
+    let mut steps: Vec<Value> = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
+    for id in &ids {
+        let prefix = id.strip_suffix("-username").or_else(|| id.strip_suffix("-password")).unwrap_or(id.as_str()).to_string();
+        if seen.contains(&prefix) { continue; }
+        seen.push(prefix.clone());
+        let user = by_id.get(format!("{prefix}-username").as_str());
+        let pass = by_id.get(format!("{prefix}-password").as_str());
+        if let (Some(user), Some(pass)) = (user, pass) {
+            let (title, kind, brand, unlocks) = gear_meta(&prefix);
+            steps.push(json!({
+                "title": title, "kind": kind, "brand": brand, "unlocks": unlocks,
+                "username": {"id": user.id, "reference": user.reference, "token": mint_token(key, &actor, &user.id)},
+                "password": {"id": pass.id, "reference": pass.reference, "token": mint_token(key, &actor, &pass.id)},
+            }));
+        }
+    }
+    let embed_origin = if config.embed_origin.is_empty() { config.public_origin.clone() } else { config.embed_origin.clone() };
+    let html = WIZARD_HTML
+        .replace("__ACTOR__", &html_attr(&actor))
+        .replace("__EMBED_ORIGIN__", &html_attr(&embed_origin))
+        .replace("__STEPS_JSON__", &Value::Array(steps).to_string());
+    HttpResponse::text(200, "text/html; charset=utf-8", html).with_header(format!(
+        "Content-Security-Policy: default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; frame-src {embed_origin}; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+    ))
+}
+
+/// Record a browser passkey enrollment (public key only). The private key
+/// never leaves the authenticator; PRF vault wrapping is a separate seam.
+fn api_passkey(request: HttpRequest, config: &Config) -> HttpResponse {
+    let Some(actor) = identity(&request).or_else(|| {
+        if config.allow_anonymous_host { Some("anonymous (dev)".to_string()) } else { None }
+    }) else {
+        return HttpResponse::json(401, &json!({"ok": false, "error": "SSO identity required"}));
+    };
+    if let Some(origin) = request.headers.get("origin") {
+        let allowed = origin == &config.public_origin || origin == &config.embed_origin
+            || config.allowed_origins.iter().any(|o| o == origin);
+        if !allowed {
+            return HttpResponse::json(403, &json!({"ok": false, "error": "origin is not the Geode origin"}));
+        }
+    }
+    let body: Value = match serde_json::from_slice(&request.body) {
+        Ok(v) => v,
+        Err(_) => return HttpResponse::json(400, &json!({"ok": false, "error": "invalid request body"})),
+    };
+    let credential_id = body.get("credential_id").and_then(Value::as_str).unwrap_or("");
+    if credential_id.is_empty() || credential_id.len() > 512 {
+        return HttpResponse::json(400, &json!({"ok": false, "error": "credential_id missing"}));
+    }
+    let record = json!({
+        "at": now_secs(), "actor": actor, "action": "passkey-enroll",
+        "credential_id": credential_id,
+        "public_key_spki": body.get("public_key_spki").and_then(Value::as_str).unwrap_or(""),
+        "prf_enabled": body.get("prf_enabled").and_then(Value::as_bool).unwrap_or(false),
+        "rp_id": body.get("rp_id").and_then(Value::as_str).unwrap_or(""),
+    });
+    // Public-key record beside the audit log, 0600.
+    let path = config.audit_file.with_file_name("passkeys.jsonl");
+    if let Some(parent) = path.parent() { let _ = fs::create_dir_all(parent); }
+    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&path) {
+        let _ = file.set_permissions(fs::Permissions::from_mode(0o600));
+        let _ = file.write_all(format!("{record}\n").as_bytes());
+    }
+    audit(config, json!({"at": now_secs(), "actor": actor, "action": "passkey-enroll", "outcome": "ok"}));
+    HttpResponse::json(200, &json!({"ok": true}))
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -377,6 +512,7 @@ impl Config {
 struct HttpRequest {
     method: String,
     path: String,
+    query: String,
     headers: HashMap<String, String>,
     body: Vec<u8>,
 }
@@ -442,16 +578,32 @@ fn route(request: HttpRequest, config: &Config, key: &[u8; 32]) -> HttpResponse 
             &json!({"webcredentials": {"apps": config.aasa_app_ids}}),
         ),
         ("GET", "/") | ("GET", "/keys") => host_page(&request, config, key),
+        ("GET", "/wizard") => wizard_page(&request, config, key),
+        ("GET", "/wizard.js") => HttpResponse::text(
+            200,
+            "application/javascript; charset=utf-8",
+            WIZARD_JS,
+        ),
+        ("POST", "/api/passkey") => api_passkey(request, config),
         ("GET", "/page.js") => HttpResponse::text(
             200,
             "application/javascript; charset=utf-8",
             PAGE_JS,
         ),
         ("GET", "/embed") => {
-            let ancestors = if config.allowed_ancestors.is_empty() {
+            // Own origins must frame the embed: geode.fpl.dev wizard/host
+            // pages were missing from --allow-ancestor, so Safari blocked
+            // the iframe (blank white slab, Dec 28). Always include them.
+            let mut ancestor_list = config.allowed_ancestors.clone();
+            for own in [&config.public_origin, &config.embed_origin] {
+                if !own.is_empty() && !ancestor_list.contains(own) {
+                    ancestor_list.push(own.clone());
+                }
+            }
+            let ancestors = if ancestor_list.is_empty() {
                 "'none'".to_string()
             } else {
-                config.allowed_ancestors.join(" ")
+                ancestor_list.join(" ")
             };
             let options: String = load_providers(config)
                 .iter()
@@ -460,7 +612,7 @@ fn route(request: HttpRequest, config: &Config, key: &[u8; 32]) -> HttpResponse 
             let html = EMBED_HTML
                 .replace(
                     "__ANCESTORS__",
-                    &html_attr(&config.allowed_ancestors.join(" ")),
+                    &html_attr(&ancestor_list.join(" ")),
                 )
                 .replace("__PROVIDER_OPTIONS__", &options)
                 .replace("__DEFAULT_LABEL__", &html_attr(DEFAULT_LABEL));
@@ -855,7 +1007,10 @@ fn read_request(stream: &mut TcpStream) -> Result<HttpRequest, String> {
     let mut parts = request_line.split_whitespace();
     let method = parts.next().ok_or("missing method")?.to_string();
     let target = parts.next().ok_or("missing target")?;
-    let path = target.split('?').next().unwrap_or(target).to_string();
+    let (path, query) = match target.split_once('?') {
+        Some((p, q)) => (p.to_string(), q.to_string()),
+        None => (target.to_string(), String::new()),
+    };
     let mut headers = HashMap::new();
     for line in lines {
         if let Some((name, value)) = line.split_once(':') {
@@ -884,6 +1039,7 @@ fn read_request(stream: &mut TcpStream) -> Result<HttpRequest, String> {
     Ok(HttpRequest {
         method,
         path,
+        query,
         headers,
         body,
     })
@@ -985,9 +1141,9 @@ mod tests {
         let mut headers = HashMap::new();
         headers.insert("x-fpl-user-email".to_string(), "avery@fpl.dev".to_string());
         headers.insert("x-fpl-user-scopes".to_string(), "mcp:read".to_string());
-        let request = HttpRequest { method: "GET".into(), path: "/".into(), headers, body: Vec::new() };
+        let request = HttpRequest { method: "GET".into(), path: "/".into(), query: String::new(), headers, body: Vec::new() };
         assert_eq!(identity(&request).as_deref(), Some("avery@fpl.dev"));
-        let anon = HttpRequest { method: "GET".into(), path: "/".into(), headers: HashMap::new(), body: Vec::new() };
+        let anon = HttpRequest { method: "GET".into(), path: "/".into(), query: String::new(), headers: HashMap::new(), body: Vec::new() };
         assert_eq!(identity(&anon), None);
     }
 
