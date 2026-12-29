@@ -3,57 +3,82 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Geode — keys</title>
+<title>Geode</title>
 <style>
-:root { color-scheme: dark; --bg:#05070a; --panel:#0d1218; --line:#1d2a36; --text:#e8f4f8; --muted:#8fa6b3; --accent:#39d5e8; --ok:#5ce1c2; --danger:#ff8b8b; }
+/* New Geode UI (Dec 28 desktop redesign): black, cyan HUD, three panes.
+   Tokens mirror geode-desktop soil/geode.soil. */
+:root { color-scheme: dark; --bg:#000000; --panel:#061014; --panel2:#0a1a21; --line:#12333d; --cyan:#22d3ee; --text:#e6f6fa; --muted:#8fb6c1; --warn:#fbbf24; --ok:#34d399; --danger:#ff8b8b; }
 * { box-sizing:border-box; }
-body { margin:0; padding:20px 16px 40px; background:radial-gradient(900px 500px at 50% -10%, #0b2233, var(--bg)); color:var(--text); font:15px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif; }
-main { max-width:760px; margin:0 auto; }
-h1 { font-size:22px; margin:0 0 4px; letter-spacing:-.01em; }
-h1 .ring { color:var(--accent); }
-p.sub { color:var(--muted); margin:0 0 18px; font-size:13px; }
-.card { background:var(--panel); border:1px solid var(--line); border-radius:14px; padding:16px; margin-bottom:16px; }
-.card h2 { font-size:14px; margin:0 0 12px; text-transform:uppercase; letter-spacing:.08em; color:var(--muted); }
-table { width:100%; border-collapse:collapse; font-size:13px; }
-th, td { text-align:left; padding:7px 6px; border-bottom:1px solid var(--line); vertical-align:top; }
-th { color:var(--muted); font-weight:600; }
-td.ref { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:12px; overflow-wrap:anywhere; }
-.badge { display:inline-block; padding:1px 8px; border-radius:999px; border:1px solid var(--line); font-size:11px; }
-.badge.present { color:var(--ok); border-color:#245c50; }
-.badge.missing { color:var(--danger); border-color:#6e2b2b; }
-label { display:grid; gap:5px; font-size:12px; color:var(--muted); margin-bottom:11px; }
-select { width:100%; min-height:42px; border:1px solid var(--line); border-radius:10px; background:#0a0f14; color:var(--text); padding:9px 11px; font:inherit; }
-iframe { width:100%; height:430px; border:1px solid var(--line); border-radius:12px; background:#0d1014; }
-.status { margin-top:12px; padding:10px 12px; border:1px solid var(--line); border-radius:10px; color:var(--muted); font-size:12px; overflow-wrap:anywhere; min-height:42px; }
-.status[data-tone="ok"] { color:var(--ok); border-color:#245c50; }
-.status[data-tone="error"] { color:var(--danger); border-color:#6e2b2b; }
-.actor { color:var(--muted); font-size:12px; }
+body { margin:0; background:var(--bg); color:var(--text); font:15px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif; }
+.shell { display:grid; grid-template-columns:230px minmax(300px,420px) 1fr; min-height:100vh; }
+.rail { border-right:1px solid var(--line); padding:18px 14px; display:flex; flex-direction:column; gap:14px; background:#02090c; }
+.logo { font-size:17px; letter-spacing:.28em; font-weight:650; }
+.logo .ring { color:var(--cyan); letter-spacing:0; margin-right:8px; }
+.vault { background:var(--panel2); border:1px solid var(--line); border-radius:10px; padding:10px 12px; }
+.vault b { display:block; font-size:14px; }
+.vault span, .rail .meta { color:var(--muted); font-size:12px; }
+.nav { display:grid; gap:2px; font-size:13.5px; }
+.nav span { padding:7px 10px; border-radius:8px; color:var(--muted); display:flex; justify-content:space-between; }
+.nav span.on { background:var(--panel2); color:var(--text); }
+.nav em { font-style:normal; }
+.rail .foot { margin-top:auto; color:var(--muted); font-size:12px; border-top:1px solid var(--line); padding-top:12px; }
+.rail .foot b { color:var(--ok); font-weight:600; }
+.list { border-right:1px solid var(--line); padding:18px 14px; overflow-y:auto; max-height:100vh; }
+.list h2, .detail h2 { font-size:12px; text-transform:uppercase; letter-spacing:.1em; color:var(--muted); margin:0 0 4px; }
+.queue { color:var(--warn); font-size:13px; margin:0 0 14px; }
+ul.items { list-style:none; margin:0; padding:0; display:grid; gap:2px; }
+li.item { display:flex; justify-content:space-between; align-items:center; gap:10px; padding:10px 12px; border-radius:10px; border:1px solid transparent; }
+li.item.missing { background:var(--panel); border-color:var(--line); }
+.item-main { display:grid; gap:1px; min-width:0; }
+.item-label { font-size:14px; overflow-wrap:anywhere; }
+.ref { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:11.5px; color:var(--muted); overflow-wrap:anywhere; }
+.badge { flex:none; padding:1px 9px; border-radius:999px; border:1px solid var(--line); font-size:11px; }
+.badge.present { color:var(--ok); }
+.badge.missing { color:var(--warn); border-color:#5c4a12; }
+.detail { padding:22px 26px; overflow-y:auto; max-height:100vh; }
+.detail h1 { font-size:24px; margin:2px 0 4px; letter-spacing:-.01em; }
+.detail .sub { color:var(--muted); font-size:13px; margin:0 0 20px; }
+label { display:grid; gap:6px; font-size:12px; color:var(--muted); margin-bottom:14px; max-width:560px; }
+select { width:100%; min-height:44px; border:1px solid var(--line); border-radius:10px; background:var(--panel2); color:var(--text); padding:10px 12px; font:inherit; }
+iframe { width:100%; max-width:560px; height:430px; border:1px solid var(--line); border-radius:12px; background:var(--panel); }
+.status { margin-top:14px; max-width:560px; padding:11px 13px; border:1px solid var(--line); border-radius:10px; color:var(--muted); font-size:12.5px; overflow-wrap:anywhere; }
+.status[data-tone="ok"] { color:var(--ok); }
+.status[data-tone="error"] { color:var(--danger); }
+@media (max-width:900px) { .shell { grid-template-columns:1fr; } .rail { flex-direction:row; align-items:center; } .rail .foot { margin:0 0 0 auto; border:0; padding:0; } .nav { display:none; } .list { max-height:none; border-right:0; } .detail { max-height:none; } }
 </style>
 </head>
 <body>
-<main>
-  <h1><span class="ring">◎</span> Geode</h1>
-  <p class="sub">Owner-local credential store on __HOST__. Metadata and presence only — secret values never render here. <span class="actor">Signed in as __ACTOR__.</span></p>
-
-  <section class="card">
-    <h2>Save / rotate a key</h2>
+<div class="shell">
+  <aside class="rail">
+    <div class="logo"><span class="ring">◎</span>GEODE</div>
+    <div class="vault"><b>__HOST__ vault</b><span>__TOTAL_COUNT__ entries · __MISSING_COUNT__ need secret</span></div>
+    <nav class="nav">
+      <span class="on">All items <em>__TOTAL_COUNT__</em></span>
+      <span>Needs secret <em>__MISSING_COUNT__</em></span>
+      <span>Approvals</span>
+      <span>Sharing center</span>
+    </nav>
+    <div class="foot"><b>● Vouched</b><br>__ACTOR__<br><span class="meta">Metadata &amp; presence only — secret values never render here.</span></div>
+  </aside>
+  <section class="list">
+    <h2>Vault items</h2>
+    <p class="queue" id="queue"></p>
+    <ul class="items">__INVENTORY_ROWS__</ul>
+  </section>
+  <main class="detail">
+    <h2>Save / rotate</h2>
+    <h1>Secure credential save</h1>
+    <p class="sub">Queued entries are pre-filled below, missing first. Paste each secret into the isolated Geode field; this page only receives a handle.</p>
     <label>Credential
       <select id="provider">__PROVIDER_OPTIONS__</select>
     </label>
     <iframe id="secure-save-frame" data-secure-save data-origin="__EMBED_ORIGIN__"
       sandbox="allow-scripts allow-same-origin" title="Geode secure credential save"></iframe>
     <div id="mu-secure-status" class="status" role="status" aria-live="polite">The secret field is isolated in the Geode origin; this page only receives a handle.</div>
-  </section>
-
-  <section class="card">
-    <h2>Inventory</h2>
-    <table>
-      <thead><tr><th>Profile</th><th>Reference</th><th>Purpose</th><th>Presence</th><th>Rotated</th></tr></thead>
-      <tbody>__INVENTORY_ROWS__</tbody>
-    </table>
-  </section>
-</main>
-<script>window.__GEODE_TOKENS__ = __TOKENS_JSON__; window.__GEODE_EMBED_ORIGIN__ = "__EMBED_ORIGIN__";</script>
+  </main>
+</div>
+<script>window.__GEODE_TOKENS__ = __TOKENS_JSON__; window.__GEODE_EMBED_ORIGIN__ = "__EMBED_ORIGIN__";
+(function(){var m=__MISSING_COUNT__;if(m>0){document.getElementById('queue').textContent=m+' queued — paste each secret, then pick the next.';}})();</script>
 <script src="/secure-save.js" defer></script>
 <script src="/page.js" defer></script>
 </body>

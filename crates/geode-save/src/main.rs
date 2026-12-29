@@ -130,7 +130,11 @@ fn load_providers(config: &Config) -> Vec<Provider> {
 }
 
 fn identity(request: &HttpRequest) -> Option<String> {
-    for header in ["x-vouch-email", "x-vouch-user", "x-palisade-user", "remote-user", "x-forwarded-user"] {
+    // Palisade (FPL ingress) injects x-fpl-user-email / x-fpl-user-scopes
+    // and strips inbound copies; the vouch-era names are kept for .myc
+    // routes that still emit them. Missing x-fpl-user-email here was the
+    // Dec 26/28 "SSO required" wall: vouch succeeded, origin 401'd.
+    for header in ["x-fpl-user-email", "x-vouch-email", "x-vouch-user", "x-palisade-user", "remote-user", "x-forwarded-user"] {
         if let Some(value) = request.headers.get(header) {
             let value = value.trim();
             if !value.is_empty() {
@@ -180,6 +184,32 @@ fn host_page(request: &HttpRequest, config: &Config, key: &[u8; 32]) -> HttpResp
         Some(actor) => actor,
         None if config.allow_anonymous_host => "anonymous (dev)".to_string(),
         None => {
+            // Browser navigation with no vouched identity: send to SSO
+            // (geode.fpl.dev public route passes anon through for /embed
+            // and AASA, so the origin must start the login itself).
+            // Loop-breaker cookie: if we already redirected and came back
+            // still unvouched, serve the 401 explanation instead of
+            // bouncing forever (Dec 26 cos loop lesson).
+            let accept_html = request
+                .headers
+                .get("accept")
+                .map(|v| v.contains("text/html"))
+                .unwrap_or(false);
+            let already_redirected = request
+                .headers
+                .get("cookie")
+                .map(|v| v.contains("geode_sso_redirect=1"))
+                .unwrap_or(false);
+            if accept_html && !already_redirected {
+                let redirect = format!("{}/", config.public_origin.trim_end_matches('/'));
+                let login = format!(
+                    "https://sso.fpl.dev/login?reauth=1&scope=mcp%3Aread&redirect={}",
+                    redirect.replace(':', "%3A").replace('/', "%2F")
+                );
+                return HttpResponse::text(302, "text/html; charset=utf-8", "302 Found: redirecting to sign in")
+                    .with_header(format!("Location: {login}"))
+                    .with_header("Set-Cookie: geode_sso_redirect=1; Path=/; Max-Age=300; Secure; HttpOnly; SameSite=Lax");
+            }
             return HttpResponse::text(
                 401,
                 "text/html; charset=utf-8",
@@ -188,39 +218,52 @@ fn host_page(request: &HttpRequest, config: &Config, key: &[u8; 32]) -> HttpResp
         }
     };
     let providers = load_providers(config);
+    // Pre-filled queue: entries with no secret yet come first (stable
+    // within each group) and the first missing one is pre-selected, so
+    // a freshly queued batch (e.g. router/switch/iLO) is paste-ready.
+    let mut entries: Vec<(&Provider, Option<bool>, String)> = providers
+        .iter()
+        .map(|provider| {
+            let meta = geode_metadata(&config.geode_socket, &provider.reference);
+            let (presence, rotated) = match &meta {
+                Some(value) if value.get("ok").and_then(Value::as_bool) == Some(true) => {
+                    let present = value.get("present").and_then(Value::as_bool).unwrap_or(false);
+                    let rotated = value
+                        .get("metadata")
+                        .and_then(|m| m.get("rotated_at"))
+                        .and_then(Value::as_u64)
+                        .map(|ts| ts.to_string())
+                        .unwrap_or_else(|| "—".into());
+                    (Some(present), rotated)
+                }
+                _ => (None, "unknown".to_string()),
+            };
+            (provider, presence, rotated)
+        })
+        .collect();
+    entries.sort_by_key(|(_, presence, _)| match presence { Some(false) => 0, None => 1, Some(true) => 2 });
+    let missing = entries.iter().filter(|(_, presence, _)| *presence == Some(false)).count();
     let mut options = String::new();
     let mut tokens = serde_json::Map::new();
     let mut rows = String::new();
-    for provider in &providers {
+    for (index, (provider, presence, rotated)) in entries.iter().enumerate() {
         options.push_str(&format!(
-            "<option value=\"{}\">{}</option>",
+            "<option value=\"{}\"{}>{}{}</option>",
             html_attr(&provider.id),
-            html_attr(&provider.label)
+            if index == 0 && *presence == Some(false) { " selected" } else { "" },
+            html_attr(&provider.label),
+            if *presence == Some(false) { " — needs secret" } else { "" }
         ));
         tokens.insert(provider.id.clone(), Value::String(mint_token(key, &actor, &provider.id)));
-        let meta = geode_metadata(&config.geode_socket, &provider.reference);
-        let (presence, rotated) = match &meta {
-            Some(value) if value.get("ok").and_then(Value::as_bool) == Some(true) => {
-                let present = value.get("present").and_then(Value::as_bool).unwrap_or(false);
-                let rotated = value
-                    .get("metadata")
-                    .and_then(|m| m.get("rotated_at"))
-                    .and_then(Value::as_u64)
-                    .map(|ts| ts.to_string())
-                    .unwrap_or_else(|| "—".into());
-                (present, rotated)
-            }
-            _ => (false, "unknown".to_string()),
-        };
         rows.push_str(&format!(
-            "<tr><td>{}</td><td class=\"ref\">{}</td><td>{}</td><td><span class=\"badge {}\">{}</span></td><td>{}</td></tr>",
+            "<li class=\"item{}\"><span class=\"item-main\"><span class=\"item-label\">{}</span><span class=\"ref\">{}</span></span><span class=\"badge {}\">{}</span></li>",
+            if *presence == Some(false) { " missing" } else { "" },
             html_attr(&provider.label),
             html_attr(&provider.reference),
-            html_attr(&provider.purpose),
-            if presence { "present" } else { "missing" },
-            if presence { "present" } else { "missing" },
-            html_attr(&rotated),
+            match presence { Some(true) => "present", Some(false) => "missing", None => "unknown" },
+            match presence { Some(true) => "present", Some(false) => "missing", None => "unknown" },
         ));
+        let _ = rotated;
     }
     let embed_origin = if config.embed_origin.is_empty() {
         config.public_origin.clone()
@@ -232,6 +275,8 @@ fn host_page(request: &HttpRequest, config: &Config, key: &[u8; 32]) -> HttpResp
         .replace("__ACTOR__", &html_attr(&actor))
         .replace("__PROVIDER_OPTIONS__", &options)
         .replace("__INVENTORY_ROWS__", &rows)
+        .replace("__MISSING_COUNT__", &missing.to_string())
+        .replace("__TOTAL_COUNT__", &entries.len().to_string())
         .replace("__EMBED_ORIGIN__", &html_attr(&embed_origin))
         .replace("__TOKENS_JSON__", &Value::Object(tokens).to_string());
     HttpResponse::text(200, "text/html; charset=utf-8", html).with_header(format!(
@@ -931,6 +976,19 @@ mod tests {
         let payload = URL_SAFE_NO_PAD.encode(serde_json::to_vec(claims).unwrap());
         let signature = URL_SAFE_NO_PAD.encode(hmac_sha256(key, payload.as_bytes()));
         format!("{payload}.{signature}")
+    }
+
+    #[test]
+    fn identity_reads_palisade_vouched_email() {
+        // Regression: Palisade injects x-fpl-user-email; without it the
+        // host page 401'd after a successful SSO vouch (Dec 26/28).
+        let mut headers = HashMap::new();
+        headers.insert("x-fpl-user-email".to_string(), "avery@fpl.dev".to_string());
+        headers.insert("x-fpl-user-scopes".to_string(), "mcp:read".to_string());
+        let request = HttpRequest { method: "GET".into(), path: "/".into(), headers, body: Vec::new() };
+        assert_eq!(identity(&request).as_deref(), Some("avery@fpl.dev"));
+        let anon = HttpRequest { method: "GET".into(), path: "/".into(), headers: HashMap::new(), body: Vec::new() };
+        assert_eq!(identity(&anon), None);
     }
 
     #[test]
