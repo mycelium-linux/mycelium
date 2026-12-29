@@ -57,6 +57,10 @@ pub(crate) struct RedeemResponse {
     pub expires_at: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peer: Option<PeerEnrollment>,
+    /// Signed access grant published on redeem, when an SSH certificate was
+    /// issued. Absent for peer-only enrollment and from older gateways.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grant: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -466,7 +470,8 @@ mod one_producer_tests {
 
     #[test]
     fn invite_create_alias_emits_canonical_myc1_claim() {
-        let dir = std::env::temp_dir().join(format!("mycelium-one-producer-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("mycelium-one-producer-{}", std::process::id()));
         let store = dir.join("invites.json");
         let lines = run(&args(&store, &["--advertise", "https://pair.example.test"])).unwrap();
         let claim = lines
@@ -485,7 +490,8 @@ mod one_producer_tests {
 
     #[test]
     fn invite_create_without_endpoint_fails_with_replacement() {
-        let dir = std::env::temp_dir().join(format!("mycelium-one-producer-bare-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("mycelium-one-producer-bare-{}", std::process::id()));
         let store = dir.join("invites.json");
         let error = run(&args(&store, &[])).unwrap_err();
         assert!(error.contains("mycelium pair"), "{error}");

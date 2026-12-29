@@ -131,6 +131,7 @@ pub(crate) async fn serve(
     name: &str,
     public_relays: bool,
     qr: bool,
+    access_publisher: Option<Arc<dyn crate::oidc_gateway::AccessPublisher>>,
 ) -> Result<(), String> {
     fresh_sync()?;
     let endpoint = endpoint(public_relays).await?;
@@ -188,7 +189,8 @@ pub(crate) async fn serve(
         "Expires: {}; waiting for one redemption over Iroh",
         created.expires_at
     );
-    let state = crate::oidc_gateway::pairing_state(ca, enrollment_ca, store.clone());
+    let state =
+        crate::oidc_gateway::pairing_state(ca, enrollment_ca, store.clone(), access_publisher);
     serve_endpoint(
         endpoint,
         state,
@@ -446,6 +448,7 @@ mod tests {
             root.join("unused-ssh-ca"),
             ca.clone(),
             store.clone(),
+            None,
         );
         let task = tokio::spawn(serve_endpoint(
             listener,

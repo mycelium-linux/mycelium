@@ -1,8 +1,9 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
-use std::future::IntoFuture;
+use std::future::{Future, IntoFuture};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -10,6 +11,7 @@ use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use mycelium_peer_protocol::AccessStatement;
 use myceliumd::client::Client;
 use myceliumd::protocol::Request;
 use rand_core::{OsRng, RngCore};
@@ -25,8 +27,209 @@ pub(crate) struct GatewayState {
     client_secret: Arc<str>,
     callback_url: Arc<str>,
     invite_store: Arc<PathBuf>,
-    invite_lock: Arc<Mutex<()>>,
+    invite_lock: Arc<tokio::sync::Mutex<()>>,
+    access_publisher: Option<Arc<dyn AccessPublisher>>,
     pending: Arc<Mutex<HashMap<String, Pending>>>,
+}
+
+/// Publishes the signed access grant bound to a redeemed invitation.
+///
+/// Error strings carry a class prefix the redeem handler maps to a status:
+/// `unavailable:` (no reachable daemon, 503), `rejected:` (daemon refused
+/// the publish, 403); anything else is an internal failure (500).
+pub(crate) trait AccessPublisher: Send + Sync {
+    fn publish<'a>(
+        &'a self,
+        statement: &'a AccessStatement,
+    ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>>;
+}
+
+/// Production publisher: hands the statement to the already-running local
+/// daemon, which signs it with `signer` and gossips the record. Never
+/// autostarts a daemon: a spawned daemon would lack `MYCELIUM_ACCESS_KEYS`
+/// (and any authority delegation), so its publish would strand unauthorized
+/// instead of failing against the authorized daemon the operator runs.
+pub(crate) struct DaemonAccessPublisher {
+    signer: PathBuf,
+}
+
+impl AccessPublisher for DaemonAccessPublisher {
+    fn publish<'a>(
+        &'a self,
+        statement: &'a AccessStatement,
+    ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>> {
+        Box::pin(async move {
+            let root = temporary_root();
+            fs::create_dir_all(&root)
+                .map_err(|error| format!("stage access grant statement: {error}"))?;
+            let result = async {
+                let path = root.join("grant-statement.json");
+                let body = serde_json::to_vec(statement)
+                    .map_err(|error| format!("encode access grant statement: {error}"))?;
+                write_private(&path, &body)?;
+                let mut client = Client::try_connect().await.map_err(|error| {
+                    format!(
+                        "unavailable: publish access grant: no running mycelium daemon: {error}"
+                    )
+                })?;
+                client
+                    .call(&Request::AccessPublish {
+                        statement: path_string(&path)?,
+                        signing_key: path_string(&self.signer)?,
+                        write: true,
+                        dry_run: false,
+                    })
+                    .await
+                    .map_err(|error| format!("rejected: publish access grant: {error}"))?;
+                Ok(())
+            }
+            .await;
+            let _ = fs::remove_dir_all(&root);
+            result
+        })
+    }
+}
+
+fn write_private(path: &Path, body: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options
+        .open(path)
+        .map_err(|error| format!("stage access grant statement {}: {error}", path.display()))?;
+    file.write_all(body)
+        .map_err(|error| format!("stage access grant statement {}: {error}", path.display()))
+}
+
+const SIGNER_BOOTSTRAP: &str = "bootstrap one with `mycelium access keygen --path \
+    ~/.mycelium/access.key --write`, put the signer public key in the daemon's \
+    MYCELIUM_ACCESS_KEYS (or an authority AccessPublish delegation), and pass \
+    --access-signing-key PATH if it lives elsewhere";
+
+/// Resolve the access-grant signer: `--access-signing-key PATH` wins, then
+/// env `MYCELIUM_ACCESS_SIGNING_KEY` (a path only, never key material in
+/// env), then `$MYCELIUM_HOME/access.key` when it exists. An explicit
+/// flag/env naming a missing file is a hard error; an absent default is
+/// `None` (OIDC-only / peer-only serving keeps working, invite redeem that
+/// issues SSH then fails loud).
+///
+/// Geode follow-on seam (labelled, not faked): resolution returns a path
+/// today because the daemon reads the signer file itself, so custody is
+/// gateway-host disk at 0600 plus the same-user daemon. A Geode variant
+/// later leases key material to a 0600 tmpfile for the publish call, or a
+/// signing-oracle protocol change removes the file entirely.
+pub(crate) fn resolve_access_signer(args: &[String]) -> Result<Option<PathBuf>, String> {
+    resolve_access_signer_from(
+        value(args, "--access-signing-key"),
+        std::env::var("MYCELIUM_ACCESS_SIGNING_KEY").ok(),
+        myceliumd::home_dir().join("access.key"),
+    )
+}
+
+fn resolve_access_signer_from(
+    flag: Option<&str>,
+    env: Option<String>,
+    default: PathBuf,
+) -> Result<Option<PathBuf>, String> {
+    if let Some(path) = flag {
+        let path = PathBuf::from(path);
+        if !path.is_file() {
+            return Err(format!(
+                "--access-signing-key {} does not exist; {SIGNER_BOOTSTRAP}",
+                path.display()
+            ));
+        }
+        return Ok(Some(path));
+    }
+    if let Some(path) = env.filter(|path| !path.is_empty()) {
+        let path = PathBuf::from(path);
+        if !path.is_file() {
+            return Err(format!(
+                "MYCELIUM_ACCESS_SIGNING_KEY {} does not exist; {SIGNER_BOOTSTRAP}",
+                path.display()
+            ));
+        }
+        return Ok(Some(path));
+    }
+    Ok(default.is_file().then_some(default))
+}
+
+pub(crate) fn access_publisher(
+    args: &[String],
+) -> Result<Option<Arc<dyn AccessPublisher>>, String> {
+    Ok(resolve_access_signer(args)?
+        .map(|signer| Arc::new(DaemonAccessPublisher { signer }) as Arc<dyn AccessPublisher>))
+}
+
+/// Pair serving modes that issue SSH access must prove a signer up front,
+/// before minting, instead of stranding a claim that cannot redeem.
+pub(crate) fn require_access_publisher(
+    args: &[String],
+) -> Result<Arc<dyn AccessPublisher>, String> {
+    access_publisher(args)?.ok_or_else(|| {
+        format!(
+            "pairing that issues SSH access publishes a signed access grant on \
+             redeem and needs an access signing key; {SIGNER_BOOTSTRAP}"
+        )
+    })
+}
+
+/// The grant bound to one use of an invitation. Deterministic per use:
+/// `invite-{id}-{remaining_uses}` (pre-decrement), so a retry of the same
+/// use republishes the same grant id (duplicate records coexist; revoke by
+/// grant id covers all) and multi-use invitations get distinct ids. Serial
+/// matches the issued certificate. Roles/unix_users come from the
+/// invitation; scopes/resource_roles/oidc fields stay empty because the
+/// invite carries none (host-set RBAC is per-host policy, not invented
+/// here). The presented key is normalized to its first two fields and must
+/// use an algorithm daemon grant validation accepts.
+pub(crate) fn grant_statement(
+    invitation: &crate::invite::Invitation,
+    presented_key: &str,
+    now: u64,
+) -> Result<AccessStatement, String> {
+    let mut fields = presented_key.split_whitespace();
+    let algorithm = fields.next().unwrap_or_default();
+    let material = fields.next().unwrap_or_default();
+    let allowed = algorithm == "ssh-ed25519"
+        || algorithm.starts_with("ecdsa-sha2-")
+        || algorithm == "sk-ssh-ed25519@openssh.com";
+    if !allowed || material.is_empty() {
+        return Err(format!(
+            "presented SSH public key algorithm `{algorithm}` cannot be bound \
+             to an access grant; use ssh-ed25519, ecdsa-sha2-*, or \
+             sk-ssh-ed25519@openssh.com"
+        ));
+    }
+    Ok(AccessStatement::Grant {
+        grant_id: format!("invite-{}-{}", invitation.id, invitation.remaining_uses),
+        principal: invitation.name.clone(),
+        serial: invitation
+            .serial
+            .wrapping_add(invitation.remaining_uses as u64),
+        roles: invitation.roles.clone(),
+        scopes: Vec::new(),
+        unix_users: invitation.unix_users.clone(),
+        unix_ids: BTreeMap::new(),
+        ssh_public_keys: vec![format!("{algorithm} {material}")],
+        oidc_audiences: Vec::new(),
+        oidc_ssh_key_exchange: false,
+        resource_roles: BTreeMap::new(),
+        not_before: now.saturating_sub(30),
+        not_after: now.saturating_add(invitation.credential_ttl),
+    })
+}
+
+fn grant_id(statement: &AccessStatement) -> Option<String> {
+    match statement {
+        AccessStatement::Grant { grant_id, .. } => Some(grant_id.clone()),
+        AccessStatement::Revoke { .. } => None,
+    }
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -74,7 +277,7 @@ struct StartRequest {
     ttl: String,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 struct ErrorResponse {
     error: String,
 }
@@ -114,6 +317,9 @@ pub async fn serve(args: &[String]) -> Result<Vec<String>, String> {
     })?;
     let callback_url = required(args, "--callback-url")?.to_owned();
     let invite_store = crate::invite::store_path(args);
+    // Optional at startup so OIDC-only deployments keep working; an invite
+    // redeem that issues SSH fails loud (503) when no signer resolved.
+    let access_publisher = access_publisher(args)?;
     if !ca.is_file() {
         return Err(format!(
             "SSH CA private key {} does not exist",
@@ -132,7 +338,8 @@ pub async fn serve(args: &[String]) -> Result<Vec<String>, String> {
         client_secret: client_secret.into(),
         callback_url: callback_url.into(),
         invite_store: Arc::new(invite_store),
-        invite_lock: Arc::new(Mutex::new(())),
+        invite_lock: Arc::new(tokio::sync::Mutex::new(())),
+        access_publisher,
         pending: Arc::new(Mutex::new(HashMap::new())),
     };
     let app = Router::new()
@@ -157,11 +364,12 @@ pub(crate) async fn serve_pairing(
     invite_store: PathBuf,
     invitation_id: String,
     expires_at: u64,
+    access_publisher: Option<Arc<dyn AccessPublisher>>,
 ) -> Result<(), String> {
     let listener = tokio::net::TcpListener::bind(listen)
         .await
         .map_err(|error| format!("bind pairing listener {listen}: {error}"))?;
-    let state = pairing_state(ca, enrollment_ca, invite_store.clone());
+    let state = pairing_state(ca, enrollment_ca, invite_store.clone(), access_publisher);
     let app = Router::new()
         .route("/health", get(|| async { StatusCode::NO_CONTENT }))
         .route("/v1/invite/redeem", post(redeem_invite))
@@ -184,6 +392,7 @@ pub(crate) fn pairing_state(
     ca: PathBuf,
     enrollment_ca: PathBuf,
     invite_store: PathBuf,
+    access_publisher: Option<Arc<dyn AccessPublisher>>,
 ) -> GatewayState {
     GatewayState {
         issuer: "pairing".into(),
@@ -194,7 +403,8 @@ pub(crate) fn pairing_state(
         client_secret: "pairing".into(),
         callback_url: "pairing".into(),
         invite_store: Arc::new(invite_store.clone()),
-        invite_lock: Arc::new(Mutex::new(())),
+        invite_lock: Arc::new(tokio::sync::Mutex::new(())),
+        access_publisher,
         pending: Arc::new(Mutex::new(HashMap::new())),
     }
 }
@@ -244,10 +454,9 @@ async fn redeem_invite(
             "request too large",
         ));
     }
-    let _guard = state
-        .invite_lock
-        .lock()
-        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "invite lock poisoned"))?;
+    // Tokio mutex: the guard is held across the grant publish await so a
+    // use is never double-spent between publish and decrement.
+    let _guard = state.invite_lock.lock().await;
     let now = crate::invite::now()
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let mut store = crate::invite::load(&state.invite_store)
@@ -262,6 +471,20 @@ async fn redeem_invite(
     if invitation.expires_at <= now || invitation.remaining_uses == 0 {
         return Err(api_error(StatusCode::GONE, "claim expired or consumed"));
     }
+    // A grant is published iff an SSH certificate is issued: access kind
+    // always, peer only with unix_users. Building it here rejects a
+    // presented key the daemon would refuse (e.g. rsa) before any cert is
+    // issued; publishing happens after issue, before the use is spent.
+    let statement = if invitation.kind == crate::invite::InvitationKind::Access
+        || !invitation.unix_users.is_empty()
+    {
+        Some(
+            grant_statement(&invitation, &request.public_key, now)
+                .map_err(|error| api_error(StatusCode::FORBIDDEN, error))?,
+        )
+    } else {
+        None
+    };
     let root = temporary_root();
     fs::create_dir_all(&root)
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
@@ -344,6 +567,35 @@ async fn redeem_invite(
     })();
     let _ = fs::remove_dir_all(&root);
     let (certificate, peer) = result.map_err(|error| api_error(StatusCode::FORBIDDEN, error))?;
+    // Publish-on-redeem: the bound grant must land before the use is spent.
+    // Any failure discards the certificate with the temp root and leaves
+    // remaining_uses untouched, so the same claim can retry (same grant id).
+    let grant = match &statement {
+        Some(statement) => {
+            let publisher = state.access_publisher.as_ref().ok_or_else(|| {
+                api_error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    format!(
+                        "invite redeem issues SSH access and must publish a signed \
+                         access grant, but no access signing key is configured; \
+                         {SIGNER_BOOTSTRAP}"
+                    ),
+                )
+            })?;
+            publisher.publish(statement).await.map_err(|error| {
+                let status = if error.starts_with("unavailable:") {
+                    StatusCode::SERVICE_UNAVAILABLE
+                } else if error.starts_with("rejected:") {
+                    StatusCode::FORBIDDEN
+                } else {
+                    StatusCode::INTERNAL_SERVER_ERROR
+                };
+                api_error(status, error)
+            })?;
+            grant_id(statement)
+        }
+        None => None,
+    };
     store.invitations[index].remaining_uses -= 1;
     crate::invite::save(&state.invite_store, &store)
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
@@ -353,6 +605,7 @@ async fn redeem_invite(
         principal: invitation.name,
         expires_at: now.saturating_add(ttl),
         peer,
+        grant,
     }))
 }
 
@@ -834,6 +1087,11 @@ pub async fn redeem(args: &[String]) -> Result<Vec<String>, String> {
             redeemed.principal,
             peer.roles.join(",")
         ));
+        if let Some(grant) = &redeemed.grant {
+            lines.push(format!(
+                "access grant: {grant} (reissue with `mycelium access ssh issue --grant {grant}`)"
+            ));
+        }
         return Ok(lines);
     }
     let certificate_path = certificate_path.ok_or("access claim needs --certificate")?;
@@ -850,13 +1108,19 @@ pub async fn redeem(args: &[String]) -> Result<Vec<String>, String> {
             certificate_path.display()
         )
     })?;
-    Ok(vec![format!(
+    let mut lines = vec![format!(
         "claimed invitation {} as {}; wrote {} (credential expires at {})",
         redeemed.invitation,
         redeemed.principal,
         certificate_path.display(),
         redeemed.expires_at
-    )])
+    )];
+    if let Some(grant) = &redeemed.grant {
+        lines.push(format!(
+            "access grant: {grant} (reissue with `mycelium access ssh issue --grant {grant}`)"
+        ));
+    }
+    Ok(lines)
 }
 
 fn credential_process(args: &[String], name: &str) -> Result<(String, CredentialProvider), String> {
@@ -974,6 +1238,211 @@ fn require_write(args: &[String]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[derive(Clone, Default)]
+    struct FakePublisher {
+        statements: Arc<Mutex<Vec<AccessStatement>>>,
+        fail_next: Arc<AtomicBool>,
+    }
+
+    impl AccessPublisher for FakePublisher {
+        fn publish<'a>(
+            &'a self,
+            statement: &'a AccessStatement,
+        ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>> {
+            let statements = self.statements.clone();
+            let fail = self.fail_next.swap(false, Ordering::SeqCst);
+            let statement = statement.clone();
+            Box::pin(async move {
+                statements.lock().unwrap().push(statement);
+                if fail {
+                    Err("rejected: publish access grant: fake failure".into())
+                } else {
+                    Ok(())
+                }
+            })
+        }
+    }
+
+    fn ssh_keypair(root: &Path, name: &str) -> PathBuf {
+        let key = root.join(name);
+        let status = std::process::Command::new("ssh-keygen")
+            .args(["-q", "-t", "ed25519", "-N", "", "-f"])
+            .arg(&key)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        key
+    }
+
+    fn access_invitation(claim: &str, remaining_uses: u32) -> crate::invite::Invitation {
+        crate::invite::Invitation {
+            kind: crate::invite::InvitationKind::Access,
+            id: "invite-1".into(),
+            code_hash: crate::invite::claim_hash(claim),
+            name: "buddy".into(),
+            unix_users: vec!["operator".into()],
+            roles: vec!["fleet-ops".into()],
+            site: None,
+            peers: Vec::new(),
+            expires_at: crate::invite::now().unwrap() + 900,
+            credential_ttl: 3600,
+            remaining_uses,
+            serial: 42,
+        }
+    }
+
+    fn test_state(
+        ca: PathBuf,
+        enrollment_ca: Option<PathBuf>,
+        store_path: PathBuf,
+        access_publisher: Option<Arc<dyn AccessPublisher>>,
+    ) -> GatewayState {
+        GatewayState {
+            issuer: "https://issuer.example".into(),
+            audience: "mycelium".into(),
+            ca: Arc::new(ca),
+            enrollment_ca: enrollment_ca.map(Arc::new),
+            client_id: "mycelium".into(),
+            client_secret: "unused".into(),
+            callback_url: "https://issuer.example/callback".into(),
+            invite_store: Arc::new(store_path),
+            invite_lock: Arc::new(tokio::sync::Mutex::new(())),
+            access_publisher,
+            pending: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    fn save_invitation(store_path: &Path, invitation: crate::invite::Invitation) {
+        crate::invite::save(
+            store_path,
+            &crate::invite::InviteStore {
+                invitations: vec![invitation],
+            },
+        )
+        .unwrap();
+    }
+
+    fn remaining_uses(store_path: &Path) -> u32 {
+        crate::invite::load(store_path).unwrap().invitations[0].remaining_uses
+    }
+
+    #[test]
+    fn grant_statement_is_deterministic_and_bound() {
+        let invitation = access_invitation("claim", 2);
+        let statement = grant_statement(
+            &invitation,
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample buddy@laptop",
+            10_000,
+        )
+        .unwrap();
+        // Same inputs, same grant id (retry of one use republishes it).
+        assert_eq!(grant_id(&statement).as_deref(), Some("invite-invite-1-2"));
+        match statement {
+            AccessStatement::Grant {
+                principal,
+                serial,
+                roles,
+                scopes,
+                unix_users,
+                unix_ids,
+                ssh_public_keys,
+                oidc_audiences,
+                oidc_ssh_key_exchange,
+                resource_roles,
+                not_before,
+                not_after,
+                ..
+            } => {
+                assert_eq!(principal, "buddy");
+                assert_eq!(serial, 44);
+                assert_eq!(roles, ["fleet-ops"]);
+                assert!(scopes.is_empty());
+                assert_eq!(unix_users, ["operator"]);
+                assert!(unix_ids.is_empty());
+                // Comment stripped, key bound exactly as presented.
+                assert_eq!(
+                    ssh_public_keys,
+                    ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample"]
+                );
+                assert!(oidc_audiences.is_empty());
+                assert!(!oidc_ssh_key_exchange);
+                assert!(resource_roles.is_empty());
+                assert_eq!(not_before, 9_970);
+                assert_eq!(not_after, 13_600);
+            }
+            AccessStatement::Revoke { .. } => panic!("grant expected"),
+        }
+        // Algorithms daemon grant validation would refuse are rejected here.
+        for key in [
+            "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQCexample buddy@laptop",
+            "ssh-dss AAAAB3NzaC1kc3MAAACBexample",
+            "",
+            "ssh-ed25519",
+        ] {
+            assert!(grant_statement(&invitation, key, 10_000).is_err(), "{key}");
+        }
+        assert!(grant_statement(&invitation, "ecdsa-sha2-nistp256 AAAAexample", 10_000).is_ok());
+        assert!(grant_statement(
+            &invitation,
+            "sk-ssh-ed25519@openssh.com AAAAexample",
+            10_000
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn signer_resolution_flag_env_default() {
+        let root = temporary_root();
+        fs::create_dir_all(&root).unwrap();
+        let flag_key = root.join("flag.key");
+        let env_key = root.join("env.key");
+        let default_key = root.join("access.key");
+        for key in [&flag_key, &env_key, &default_key] {
+            fs::write(key, b"throwaway").unwrap();
+        }
+        assert_eq!(
+            resolve_access_signer_from(
+                Some(flag_key.to_str().unwrap()),
+                Some(env_key.to_string_lossy().into_owned()),
+                default_key.clone(),
+            )
+            .unwrap(),
+            Some(flag_key)
+        );
+        assert_eq!(
+            resolve_access_signer_from(
+                None,
+                Some(env_key.to_string_lossy().into_owned()),
+                default_key.clone(),
+            )
+            .unwrap(),
+            Some(env_key)
+        );
+        assert_eq!(
+            resolve_access_signer_from(None, None, default_key.clone()).unwrap(),
+            Some(default_key)
+        );
+        // Explicit missing file is a hard error; absent default is None.
+        assert!(resolve_access_signer_from(
+            Some(root.join("missing.key").to_str().unwrap()),
+            None,
+            root.join("access.key"),
+        )
+        .is_err());
+        assert!(resolve_access_signer_from(
+            None,
+            Some(root.join("missing.key").to_string_lossy().into_owned()),
+            root.join("access.key"),
+        )
+        .is_err());
+        assert_eq!(
+            resolve_access_signer_from(None, None, root.join("absent.key")).unwrap(),
+            None
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn gateway_transport_requires_tls_except_on_loopback() {
@@ -1002,63 +1471,180 @@ mod tests {
     async fn invitation_is_consumed_only_once() {
         let root = temporary_root();
         fs::create_dir_all(&root).unwrap();
-        let ca = root.join("ca");
-        let user = root.join("user");
-        for key in [&ca, &user] {
-            let status = std::process::Command::new("ssh-keygen")
-                .args(["-q", "-t", "ed25519", "-N", "", "-f"])
-                .arg(key)
-                .status()
-                .unwrap();
-            assert!(status.success());
-        }
+        let ca = ssh_keypair(&root, "ca");
+        let user = ssh_keypair(&root, "user");
         let claim = "MYC-AAAA-BBBB-CCCC-DDDD-EEEE-FFFF-0000-1111";
         let store_path = root.join("invites.json");
-        crate::invite::save(
-            &store_path,
-            &crate::invite::InviteStore {
-                invitations: vec![crate::invite::Invitation {
-                    kind: crate::invite::InvitationKind::Access,
-                    id: "invite-1".into(),
-                    code_hash: crate::invite::claim_hash(claim),
-                    name: "buddy".into(),
-                    unix_users: vec!["operator".into()],
-                    roles: Vec::new(),
-                    site: None,
-                    peers: Vec::new(),
-                    expires_at: crate::invite::now().unwrap() + 900,
-                    credential_ttl: 3600,
-                    remaining_uses: 1,
-                    serial: 42,
-                }],
-            },
-        )
-        .unwrap();
-        let state = GatewayState {
-            issuer: "https://issuer.example".into(),
-            audience: "mycelium".into(),
-            ca: Arc::new(ca),
-            enrollment_ca: None,
-            client_id: "mycelium".into(),
-            client_secret: "unused".into(),
-            callback_url: "https://issuer.example/callback".into(),
-            invite_store: Arc::new(store_path.clone()),
-            invite_lock: Arc::new(Mutex::new(())),
-            pending: Arc::new(Mutex::new(HashMap::new())),
-        };
+        save_invitation(&store_path, access_invitation(claim, 1));
+        let fake = FakePublisher::default();
+        let state = test_state(ca, None, store_path.clone(), Some(Arc::new(fake.clone())));
         let request = crate::invite::RedeemRequest {
             claim: claim.into(),
             public_key: fs::read_to_string(user.with_extension("pub")).unwrap(),
             peer_csr: None,
         };
-        let first = redeem_invite(State(state.clone()), Json(request.clone())).await;
-        assert!(first.is_ok());
+        let first = redeem_invite(State(state.clone()), Json(request.clone()))
+            .await
+            .unwrap()
+            .0;
+        // Publish-on-redeem: bound grant landed, id in the response, use spent.
+        assert_eq!(first.grant.as_deref(), Some("invite-invite-1-1"));
+        assert!(!first.certificate.is_empty());
+        let statements = fake.statements.lock().unwrap();
+        assert_eq!(statements.len(), 1);
+        assert_eq!(
+            grant_id(&statements[0]).as_deref(),
+            Some("invite-invite-1-1")
+        );
+        drop(statements);
+        assert_eq!(remaining_uses(&store_path), 0);
+        // Replay of the consumed claim is refused and publishes nothing more.
         let second = redeem_invite(State(state), Json(request)).await;
         assert_eq!(second.unwrap_err().0, StatusCode::GONE);
-        assert_eq!(
-            crate::invite::load(&store_path).unwrap().invitations[0].remaining_uses,
-            0
+        assert_eq!(fake.statements.lock().unwrap().len(), 1);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn publish_failure_leaves_uses_untouched_and_retry_reuses_grant_id() {
+        let root = temporary_root();
+        fs::create_dir_all(&root).unwrap();
+        let ca = ssh_keypair(&root, "ca");
+        let user = ssh_keypair(&root, "user");
+        let claim = "MYC-AAAA-BBBB-CCCC-DDDD-EEEE-FFFF-0000-2222";
+        let store_path = root.join("invites.json");
+        save_invitation(&store_path, access_invitation(claim, 1));
+        let fake = FakePublisher::default();
+        fake.fail_next.store(true, Ordering::SeqCst);
+        let state = test_state(ca, None, store_path.clone(), Some(Arc::new(fake.clone())));
+        let request = crate::invite::RedeemRequest {
+            claim: claim.into(),
+            public_key: fs::read_to_string(user.with_extension("pub")).unwrap(),
+            peer_csr: None,
+        };
+        let failed = redeem_invite(State(state.clone()), Json(request.clone())).await;
+        assert_eq!(failed.unwrap_err().0, StatusCode::FORBIDDEN);
+        assert_eq!(remaining_uses(&store_path), 1);
+        let retried = redeem_invite(State(state), Json(request)).await.unwrap().0;
+        assert_eq!(retried.grant.as_deref(), Some("invite-invite-1-1"));
+        assert_eq!(remaining_uses(&store_path), 0);
+        let statements = fake.statements.lock().unwrap();
+        assert_eq!(statements.len(), 2);
+        assert_eq!(grant_id(&statements[0]), grant_id(&statements[1]));
+        drop(statements);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn redeem_without_publisher_fails_closed() {
+        let root = temporary_root();
+        fs::create_dir_all(&root).unwrap();
+        let ca = ssh_keypair(&root, "ca");
+        let user = ssh_keypair(&root, "user");
+        let claim = "MYC-AAAA-BBBB-CCCC-DDDD-EEEE-FFFF-0000-3333";
+        let store_path = root.join("invites.json");
+        save_invitation(&store_path, access_invitation(claim, 1));
+        let state = test_state(ca, None, store_path.clone(), None);
+        let request = crate::invite::RedeemRequest {
+            claim: claim.into(),
+            public_key: fs::read_to_string(user.with_extension("pub")).unwrap(),
+            peer_csr: None,
+        };
+        let failed = redeem_invite(State(state), Json(request)).await;
+        let (status, Json(error)) = failed.unwrap_err();
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(error.error.contains("access keygen"), "{}", error.error);
+        assert_eq!(remaining_uses(&store_path), 1);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn rsa_presented_key_is_rejected_before_any_publish() {
+        let root = temporary_root();
+        fs::create_dir_all(&root).unwrap();
+        let ca = ssh_keypair(&root, "ca");
+        let claim = "MYC-AAAA-BBBB-CCCC-DDDD-EEEE-FFFF-0000-4444";
+        let store_path = root.join("invites.json");
+        save_invitation(&store_path, access_invitation(claim, 1));
+        let fake = FakePublisher::default();
+        let state = test_state(ca, None, store_path.clone(), Some(Arc::new(fake.clone())));
+        let request = crate::invite::RedeemRequest {
+            claim: claim.into(),
+            public_key: "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQCexample buddy@laptop".into(),
+            peer_csr: None,
+        };
+        let failed = redeem_invite(State(state), Json(request)).await;
+        assert_eq!(failed.unwrap_err().0, StatusCode::FORBIDDEN);
+        assert!(fake.statements.lock().unwrap().is_empty());
+        assert_eq!(remaining_uses(&store_path), 1);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn peer_without_unix_users_publishes_nothing() {
+        let root = temporary_root();
+        fs::create_dir_all(&root).unwrap();
+        let ca = ssh_keypair(&root, "ca");
+        let enrollment_ca = root.join("enrollment-ca");
+        crate::enroll::init(&enrollment_ca).unwrap();
+        let key = root.join("new.key");
+        let csr = root.join("new.csr");
+        for args in [
+            vec![
+                "genpkey",
+                "-algorithm",
+                "ED25519",
+                "-out",
+                key.to_str().unwrap(),
+            ],
+            vec![
+                "req",
+                "-new",
+                "-key",
+                key.to_str().unwrap(),
+                "-out",
+                csr.to_str().unwrap(),
+                "-subj",
+                "/CN=new-peer",
+            ],
+        ] {
+            let output = std::process::Command::new("openssl")
+                .args(&args)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        let claim = "MYC-AAAA-BBBB-CCCC-DDDD-EEEE-FFFF-0000-5555";
+        let store_path = root.join("invites.json");
+        let mut invitation = access_invitation(claim, 1);
+        invitation.kind = crate::invite::InvitationKind::Peer;
+        invitation.name = "new-peer".into();
+        invitation.unix_users = Vec::new();
+        invitation.roles = Vec::new();
+        invitation.site = Some("test-site".into());
+        save_invitation(&store_path, invitation);
+        let fake = FakePublisher::default();
+        let state = test_state(
+            ca,
+            Some(enrollment_ca),
+            store_path.clone(),
+            Some(Arc::new(fake.clone())),
         );
+        let request = crate::invite::RedeemRequest {
+            claim: claim.into(),
+            public_key: String::new(),
+            peer_csr: Some(fs::read_to_string(&csr).unwrap()),
+        };
+        let response = redeem_invite(State(state), Json(request)).await.unwrap().0;
+        assert!(response.peer.is_some());
+        assert!(response.certificate.is_empty());
+        assert_eq!(response.grant, None);
+        assert!(fake.statements.lock().unwrap().is_empty());
+        assert_eq!(remaining_uses(&store_path), 0);
         fs::remove_dir_all(root).unwrap();
     }
 }

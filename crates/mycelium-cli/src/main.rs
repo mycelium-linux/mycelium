@@ -137,7 +137,7 @@ usage:
   mycelium completions zsh|bash|fish
   mycelium sync enable --write | export [--qr] | join <rendezvous.json> --write
   mycelium sync relays enable|disable --write
-  mycelium pair --kind peer --iroh --qr --name NAME --site SITE [--public-relays] [--ttl 15m]
+  mycelium pair --kind peer --iroh --qr --name NAME --site SITE [--unix-user USER --role ROLE]... [--access-signing-key PATH] [--public-relays] [--ttl 15m]
   mycelium setup [--gateway HTTPS-URL] [--claim CODE|--claim-file PATH] [--system-service] [--local-frontdoor] [--trust-cert] [--ttl 8h] [--key PATH] [--certificate PATH]
   mycelium setup --repair [--site SITE] [--path MYCELIUM-HOME] [--system-service] [--local-frontdoor] [--trust-cert]
   mycelium setup --packaged --claim-file PATH | --packaged --repair
@@ -167,8 +167,8 @@ usage:
   mycelium frontdoor uninstall [--write|--dry-run]
   (the deprecated `mycelium gateway` alias still works)
   mycelium doctor [--json] [--fix] [--trust-cert]
-  mycelium pair --kind access --name NAME --unix-user USER... [--role ROLE]... [--listen ADDR] [--advertise URL] [--ca PATH] [--ttl 15m] [--credential-ttl 8h]
-  mycelium pair --kind peer --name NAME --site SITE --peer HOST:PORT... [--unix-user USER --role ROLE]... [--ca PATH] [--enrollment-ca DIR] [--listen ADDR] [--advertise URL] [--ttl 15m]
+  mycelium pair --kind access --name NAME --unix-user USER... [--role ROLE]... [--listen ADDR] [--advertise URL] [--ca PATH] [--access-signing-key PATH] [--ttl 15m] [--credential-ttl 8h]
+  mycelium pair --kind peer --name NAME --site SITE --peer HOST:PORT... [--unix-user USER --role ROLE]... [--ca PATH] [--enrollment-ca DIR] [--access-signing-key PATH] [--listen ADDR] [--advertise URL] [--ttl 15m]
   mycelium pair --no-serve --advertise URL --kind access|peer --name NAME [--unix-user USER]... [--uses 1] [--ttl 15m]  (pre-mint MYC1 for standing gateway)
   mycelium invite create ... --advertise URL --write  (deprecated alias for pair --no-serve; bare MYC- codes no longer emitted)
   mycelium daemon status|start|stop
@@ -270,7 +270,7 @@ usage:
   mycelium access ssh directory collect --target SSH-HOST... [--site SITE] --path FILE --write
   mycelium access oidc verify --issuer URL --audience ID --token-env VAR [--json]
   mycelium access oidc ssh-issue --issuer URL --audience ID --token-env VAR --public-key PATH --ca PRIVATE-KEY --path CERT [--grant ID] [--ttl 8h] --write [--json]
-  mycelium access oidc gateway --listen 127.0.0.1:8787 --issuer URL --audience ID --client-id ID --client-secret-env VAR --callback-url HTTPS-URL --ca PRIVATE-KEY [--invite-store PATH] --write
+  mycelium access oidc gateway --listen 127.0.0.1:8787 --issuer URL --audience ID --client-id ID --client-secret-env VAR --callback-url HTTPS-URL --ca PRIVATE-KEY [--invite-store PATH] [--access-signing-key PATH] --write
   mycelium access oidc join --gateway HTTPS-URL --public-key PATH --certificate PATH [--grant ID] [--ttl 8h] --write
     [--provider NAME] [--providers PATH]
   mycelium update status [--channel CHANNEL] [--fleet] [--json]

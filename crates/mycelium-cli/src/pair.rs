@@ -74,6 +74,18 @@ pub async fn run(args: &[String]) -> Result<Vec<String>, String> {
             enrollment_ca.display()
         ));
     }
+    // Serving modes that issue SSH access publish a signed grant on redeem;
+    // prove the signer before minting so no claim strands unredeemable.
+    // --no-serve needs no local signer: the standing gateway holds it, the
+    // same as the CA. Peer-only serving publishes nothing, signer optional
+    // (an explicit --access-signing-key naming a missing file still errors).
+    let access_publisher = if issues_access && !no_serve {
+        Some(crate::oidc_gateway::require_access_publisher(args)?)
+    } else if no_serve {
+        None
+    } else {
+        crate::oidc_gateway::access_publisher(args)?
+    };
     let store = crate::invite::store_path(args);
     let mut create_args = vec!["create".to_owned()];
     create_args.extend_from_slice(args);
@@ -84,6 +96,12 @@ pub async fn run(args: &[String]) -> Result<Vec<String>, String> {
     // only when both ends are known to share a reachable network.
     let public_relays = !args.iter().any(|argument| argument == "--no-public-relays");
     create_args.retain(|argument| argument != "--no-public-relays" && argument != "--no-serve");
+    if let Some(index) = create_args
+        .iter()
+        .position(|argument| argument == "--access-signing-key")
+    {
+        create_args.drain(index..=(index + 1).min(create_args.len() - 1));
+    }
     if value(args, "--invite-store").is_none() {
         create_args.extend([
             "--invite-store".to_owned(),
@@ -104,6 +122,7 @@ pub async fn run(args: &[String]) -> Result<Vec<String>, String> {
             value(args, "--name").expect("invitation requires name"),
             public_relays,
             args.iter().any(|argument| argument == "--qr"),
+            access_publisher,
         )
         .await?;
         return Ok(vec![
@@ -132,6 +151,7 @@ pub async fn run(args: &[String]) -> Result<Vec<String>, String> {
         store,
         created.id,
         created.expires_at,
+        access_publisher,
     )
     .await?;
     Ok(vec!["pairing complete; listener closed".into()])
