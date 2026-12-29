@@ -355,6 +355,9 @@ fn delete_credential(store: &Store<FplAuthBridgeBackend<FileBackend>>, request: 
             error: None,
         },
         Err(error) => Response::denied(error.to_string()),
+    }
+}
+
 fn dispatch(
     store: &Store<FplAuthBridgeBackend<FileBackend>>,
     connectors: Option<&ConnectorBroker>,
