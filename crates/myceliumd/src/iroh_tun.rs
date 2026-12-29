@@ -265,6 +265,8 @@ struct State {
     last_exit: Option<String>,
     last_error: Option<String>,
     reported: Option<String>,
+    identity_address: Option<String>,
+    address_error: Option<String>,
 }
 
 impl Default for Supervisor {
@@ -318,6 +320,9 @@ impl Supervisor {
                 state.config_error = None;
                 state.endpoint_id = None;
                 state.routes.clear();
+                state.kernel_routes.clear();
+                state.identity_address = None;
+                state.address_error = None;
                 return None;
             }
             Err(error) => {
@@ -327,12 +332,33 @@ impl Supervisor {
                 state.config = None;
                 state.endpoint_id = None;
                 state.routes.clear();
+                state.kernel_routes.clear();
+                state.identity_address = None;
+                state.address_error = None;
                 state.config_error = Some(error.clone());
                 note(&mut state, error);
                 return None;
             }
         }
         let config = state.config.clone()?;
+
+        if !config.enabled {
+            // `enabled: false` is an operator instruction, not a label: stop
+            // the child, withdraw every route claim, and publish nothing.
+            // The config file stays, so re-enabling is the same one-file edit.
+            stop_child(&mut state).await;
+            state.endpoint_id = None;
+            state.routes.clear();
+            state.kernel_routes.clear();
+            state.kernel_error = None;
+            state.status_age = None;
+            state.retry_at = None;
+            state.identity_address = None;
+            state.address_error = None;
+            state.last_error = None;
+            state.reported = None;
+            return None;
+        }
 
         let key = match ensure_key(&self.paths.key) {
             Ok(key) => key,
@@ -427,6 +453,40 @@ impl Supervisor {
                         .min(BACKOFF_CAP_SECS);
                     state.retry_at = Some(Instant::now() + Duration::from_secs(delay));
                     note(&mut state, error);
+                }
+            }
+        }
+
+        // Identity address. The helper creates the tun device and installs
+        // peer routes, but assigns no local address; in external mode the
+        // privileged wrapper does that, so in daemon-spawned mode the
+        // supervisor must. Re-asserted every tick (idempotent `replace`):
+        // the device may not exist on the first ticks after spawn, and a
+        // restarted child recreates it without the address (the S22 race).
+        // Only the identity-derived /128, never a claimed subnet.
+        if !config.external && state.child.is_some() {
+            match identity_address(node) {
+                Some(address) => {
+                    state.identity_address = Some(address.clone());
+                    match assign_identity_address(
+                        config.tun.as_deref().unwrap_or_default(),
+                        &address,
+                    )
+                    .await
+                    {
+                        Ok(()) => state.address_error = None,
+                        Err(error) => {
+                            state.address_error = Some(error.clone());
+                            note(&mut state, error);
+                        }
+                    }
+                }
+                None => {
+                    state.identity_address = None;
+                    state.address_error = Some(
+                        "node identity does not derive an overlay /128; identity address not assigned"
+                            .into(),
+                    );
                 }
             }
         }
@@ -538,8 +598,9 @@ impl Supervisor {
     pub async fn report(&self, node: &str, now: u64) -> serde_json::Value {
         let state = self.state.lock().await;
         let config = state.config.clone();
-        let enabled = config.is_some();
-        let running = state.child.is_some() || config.as_ref().is_some_and(|c| c.external);
+        let enabled = config.as_ref().is_some_and(|c| c.enabled);
+        let running =
+            enabled && (state.child.is_some() || config.as_ref().is_some_and(|c| c.external));
         let fresh = state.status_age.is_some_and(|age| {
             age <= config
                 .as_ref()
@@ -569,6 +630,8 @@ impl Supervisor {
             "restarts": state.restarts,
             "last_exit": state.last_exit,
             "last_error": state.last_error,
+            "identity_address": state.identity_address,
+            "address_error": state.address_error,
             "log": self.paths.log.display().to_string(),
             "status_file": config
                 .as_ref()
@@ -580,6 +643,55 @@ impl Supervisor {
             "observed_at": now,
         })
     }
+}
+
+/// The overlay /128 this node owns, derived from its identity alone — the
+/// same derivation `mycelium iroh-tun address` prints, so the address the
+/// supervisor assigns is the address peers route to.
+fn identity_address(node: &str) -> Option<String> {
+    mycelium_dns_policy::addresses::overlay_address(node).map(|address| format!("{address}/128"))
+}
+
+/// Assign the identity /128 to the tun device. Linux-only: the packaged
+/// daemon runs there with iproute2 in Depends, and the helper itself
+/// installs kernel routes by exec'ing bare `ip` from PATH. A failure here
+/// (device not created yet, no CAP_NET_ADMIN) is retried next tick, never
+/// fatal to the child.
+#[cfg(target_os = "linux")]
+async fn assign_identity_address(tun: &str, address: &str) -> Result<(), String> {
+    // Poll briefly for the device: a just-spawned child creates it
+    // asynchronously, and assigning before it exists is the race that left
+    // S22 link-local-only. The per-tick re-assert is the outer retry.
+    let mut last = String::new();
+    for attempt in 0..20 {
+        if attempt > 0 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let output = tokio::time::timeout(
+            Duration::from_secs(5),
+            tokio::process::Command::new("ip")
+                .args(["-6", "addr", "replace", address, "dev", tun])
+                .output(),
+        )
+        .await
+        .map_err(|_| format!("assign {address} to {tun}: ip timed out"))?
+        .map_err(|error| format!("assign {address} to {tun}: run ip: {error}"))?;
+        if output.status.success() {
+            return Ok(());
+        }
+        last = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        if !last.contains("Cannot find device") {
+            break;
+        }
+    }
+    Err(format!("assign {address} to {tun}: {last}"))
+}
+
+#[cfg(not(target_os = "linux"))]
+async fn assign_identity_address(_tun: &str, _address: &str) -> Result<(), String> {
+    // No `ip` contract off Linux; external mode's wrapper owns assignment
+    // there. Reported, not silently skipped.
+    Err("identity address assignment is Linux-only in daemon-spawned mode".into())
 }
 
 fn load_config(path: &Path) -> Result<Option<Config>, String> {
@@ -1073,6 +1185,66 @@ exit 1
         assert!(!report["publishing"].as_bool().unwrap());
         let error = report["last_error"].as_str().unwrap_or_default();
         assert!(error.contains("exited"), "{error}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn identity_address_is_the_derived_overlay_128() {
+        // Low 64 bits of the node id under fd7a:115c:a1f0::/48, matching
+        // `mycelium iroh-tun address`.
+        assert_eq!(
+            identity_address("4c9523b500000000000000001329c9dc4d4fefdd").as_deref(),
+            Some("fd7a:115c:a1f0:0:1329:c9dc:4d4f:efdd/128")
+        );
+        assert_eq!(identity_address("neo"), None);
+    }
+
+    #[tokio::test]
+    async fn disabled_config_stops_the_child_and_reports_disabled() {
+        let dir = temp_dir("disabled");
+        let paths = Paths::under(&dir);
+        let binary = fake_tunnel(&dir, ID);
+        let write_config = |enabled: bool| {
+            std::fs::write(
+                &paths.config,
+                serde_json::json!({
+                    "enabled": enabled,
+                    "tun": "utun-test",
+                    "overlay": ["10.42.0.7/24"],
+                    "refresh_secs": 1,
+                    "binary": binary,
+                    "mycelium_binary": "/bin/true"
+                })
+                .to_string(),
+            )
+            .unwrap();
+        };
+        write_config(true);
+        let supervisor = Supervisor::at(paths.clone());
+        assert!(supervisor.tick("neo", now()).await.is_none());
+        let mut running = false;
+        for _ in 0..40 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            let _ = supervisor.tick("neo", now()).await;
+            if supervisor.report("neo", now()).await["running"] == serde_json::json!(true) {
+                running = true;
+                break;
+            }
+        }
+        assert!(running, "child runs while enabled");
+
+        write_config(false);
+        assert!(
+            supervisor.tick("neo", now()).await.is_none(),
+            "disabled publishes nothing"
+        );
+        let report = supervisor.report("neo", now()).await;
+        assert_eq!(report["enabled"], serde_json::json!(false));
+        assert_eq!(report["running"], serde_json::json!(false));
+        assert_eq!(report["publishing"], serde_json::json!(false));
+        assert!(report["pid"].is_null(), "child was stopped");
+        assert_eq!(report["peer_routes"], serde_json::json!(0));
+        supervisor.stop().await;
         let _ = std::fs::remove_dir_all(&dir);
     }
 

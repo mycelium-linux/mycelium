@@ -12,6 +12,9 @@ Group=root
 ExecStart=/usr/bin/mycelium _serve
 Environment=MYCELIUM_HOME=/var/lib/mycelium
 Environment=MYCELIUM_NO_AUTOSTART=1
+# The iroh-tun helper execs bare `ip` for kernel routes; do not rely on
+# systemd's default PATH.
+Environment=PATH=/usr/sbin:/usr/bin:/sbin:/bin
 EnvironmentFile=/var/lib/mycelium/node.env
 StateDirectory=mycelium
 StateDirectoryMode=0700
