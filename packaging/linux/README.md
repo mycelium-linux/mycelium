@@ -1,7 +1,9 @@
 # Mycelium Debian package
 
-This owner-built package contains the real CLI/daemon, its systemd unit, a fungOS
-first-contact adapter and license/build notices. No peer identity, certificates,
+This owner-built package contains the real CLI/daemon, the `iroh-tun` overlay
+helper at `/usr/bin/iroh-tun` (sibling of the daemon executable, which is how
+the supervisor resolves it), its systemd unit, a fungOS first-contact adapter
+and license/build notices. No peer identity, certificates,
 claims, SSH keys, administrator account, signer, automatic updater or maintainer
 scripts are shipped. Installing it neither enables nor starts the service. An
 enabled but unenrolled service is inert because its private environment/key
@@ -24,9 +26,15 @@ cargo test --locked --manifest-path packaging/linux/Cargo.toml
 cargo zigbuild --locked --release -p mycelium-cli --features iroh-sync \
   --target x86_64-unknown-linux-musl
 cargo build --locked --release --manifest-path packaging/linux/Cargo.toml
+# iroh-tun is a separate repository, built from a clean archive at a pinned
+# commit (never unpinned HEAD) with the same static-musl route:
+#   cargo zigbuild --locked --release --target x86_64-unknown-linux-musl
+# in that archive. Both binaries are validated static, same architecture.
 packaging/linux/target/release/mycelium-debian-package \
   target/x86_64-unknown-linux-musl/release/mycelium \
-  /new/package-output 0.1.0 FULL_40_CHARACTER_SOURCE_COMMIT
+  /new/package-output 0.1.0 FULL_40_CHARACTER_SOURCE_COMMIT \
+  --iroh-tun-binary /path/to/iroh-tun \
+  --iroh-tun-source-commit FULL_40_CHARACTER_IROH_TUN_COMMIT
 ```
 
 Use `aarch64-unknown-linux-musl` for ARM64. ELF headers determine amd64/arm64;
@@ -38,7 +46,8 @@ the host.
 The third argument is the Debian artifact version selected by the release owner,
 not necessarily the workspace CLI version printed by `_self-check`. Both are
 recorded in `/usr/share/doc/mycelium/build-inputs`, alongside source commit,
-architecture and executable SHA-256. A supplied commit is metadata, not proof
+architecture, executable SHA-256, and the iroh-tun source URL/commit/binary
+SHA-256. A supplied commit is metadata, not proof
 that arbitrary bytes came from it. Retain locked builds, corresponding source
 and dependency license notices; independently verify before release signing.
 
@@ -52,7 +61,10 @@ Then append `--third-party-notices /absolute/reviewed-notices` to the invocation
 The positional source revision remains the **executable's** source revision;
 notice-only changes do not pretend to rebuild or change that executable.
 
-The explicit directory contract is:
+The notice contract currently binds only the mycelium executable and its
+Cargo.lock, so `--third-party-notices` is refused until it also covers the
+iroh-tun helper and its lockfile; bare qualification packages remain
+qualification-only. The explicit directory contract is:
 
 ```text
 metadata.txt
