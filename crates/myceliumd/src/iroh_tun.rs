@@ -36,6 +36,26 @@ const LEASE_SECONDS: u64 = 60;
 const SUPERVISE_TICK: Duration = Duration::from_secs(5);
 const MIN_WEDGE_SECS: u64 = 120;
 const BACKOFF_CAP_SECS: u64 = 60;
+/// Route MTU clamped onto every kernel route the child installs.
+///
+/// The tun device MTU is 1280 (the IPv6 floor), but one inner packet rides
+/// one iroh QUIC datagram and `max_datagram_size()` is ~1200 on the paths
+/// we have measured, so a full-size 1280-byte segment is dropped by the
+/// helper and, before the helper learned IPv6 packet-too-big, TCP
+/// PMTU-blackholed at its first full-size segment (qualification8 QEMU:
+/// 256 KiB, 0 bytes in 20 s, both directions). 1000 is the fleet-proven
+/// diagnostic value that carried the same transfer in under a second; it
+/// keeps ~200 bytes of headroom under the observed datagram bound for
+/// paths whose bound is a little lower, at a throughput cost this overlay
+/// does not feel. It is a route metric, not a device MTU: the device stays
+/// at the IPv6 floor and only routes into the tunnel are clamped.
+const ROUTE_MTU: u16 = 1000;
+/// TCP MSS advertised on clamped routes. 800 + 60 bytes of IPv6/TCP header
+/// is 860, comfortably under [`ROUTE_MTU`], so a clamped flow never emits a
+/// segment the route MTU would have to fragment or drop even if the peer
+/// ignores the route MTU and honours only the MSS it was offered. Same
+/// fleet-proven diagnostic pair as [`ROUTE_MTU`].
+const ROUTE_ADVMSS: u16 = 800;
 
 /// Every file the supervisor touches, injected rather than read from the global
 /// home so the whole supervisor can be exercised against a temp directory.
@@ -267,6 +287,28 @@ struct State {
     reported: Option<String>,
     identity_address: Option<String>,
     address_error: Option<String>,
+    /// Route metrics the supervisor clamped onto kernel routes on the last
+    /// tick that ran the clamp pass; `None` when no pass has run (disabled,
+    /// config absent, external mode, no fresh status yet), so the report
+    /// never claims a clamp that is not in force.
+    route_mtu: Option<u16>,
+    route_advmss: Option<u16>,
+    /// Prefixes successfully clamped on the last pass, normalized and sorted.
+    clamped_routes: Vec<String>,
+    /// Why the last pass could not clamp everything it was asked to.
+    clamp_error: Option<String>,
+}
+
+impl State {
+    /// Forget any clamp claim. The kernel routes themselves belong to the
+    /// child (and die with its tun device); this only keeps the report
+    /// truthful when the supervisor is no longer clamping.
+    fn clear_clamp(&mut self) {
+        self.route_mtu = None;
+        self.route_advmss = None;
+        self.clamped_routes.clear();
+        self.clamp_error = None;
+    }
 }
 
 impl Default for Supervisor {
@@ -306,6 +348,7 @@ impl Supervisor {
                     // was started with flags that no longer describe it.
                     stop_child(&mut state).await;
                     state.endpoint_id = None;
+                    state.clear_clamp();
                     state.config = Some(config);
                     state.retry_at = None;
                     state.restarts = 0;
@@ -323,6 +366,7 @@ impl Supervisor {
                 state.kernel_routes.clear();
                 state.identity_address = None;
                 state.address_error = None;
+                state.clear_clamp();
                 return None;
             }
             Err(error) => {
@@ -335,6 +379,7 @@ impl Supervisor {
                 state.kernel_routes.clear();
                 state.identity_address = None;
                 state.address_error = None;
+                state.clear_clamp();
                 state.config_error = Some(error.clone());
                 note(&mut state, error);
                 return None;
@@ -355,6 +400,7 @@ impl Supervisor {
             state.retry_at = None;
             state.identity_address = None;
             state.address_error = None;
+            state.clear_clamp();
             state.last_error = None;
             state.reported = None;
             return None;
@@ -364,6 +410,7 @@ impl Supervisor {
             Ok(key) => key,
             Err(error) => {
                 stop_child(&mut state).await;
+                state.clear_clamp();
                 note(&mut state, error);
                 return None;
             }
@@ -374,6 +421,7 @@ impl Supervisor {
                 Ok(id) => state.endpoint_id = Some(id),
                 Err(error) => {
                     stop_child(&mut state).await;
+                    state.clear_clamp();
                     note(&mut state, error);
                     return None;
                 }
@@ -542,10 +590,50 @@ impl Supervisor {
             }
         }
 
-        let running = state.child.is_some() || config.external;
+        // MSS clamp. The child installs kernel routes unclamped (its
+        // reconcile is diff-only, so it will not revisit a route it already
+        // installed), and a route metric is the one place the kernel learns
+        // this tunnel cannot carry a full 1280-byte segment. Re-asserted
+        // every tick on the fresh status, like the identity address: a
+        // restarted child recreates routes unclamped, a newly learned peer
+        // appears unclamped, and neither survives one tick. Packaged mode
+        // only — in external mode the privileged wrapper owns the device,
+        // the address and the routes, and this daemon must not fight it;
+        // the report fields stay null there rather than claiming a clamp
+        // somebody else may or may not have applied.
         let fresh = state
             .status_age
             .is_some_and(|age| age <= (config.refresh_secs * 3).max(LEASE_SECONDS));
+        if !config.external && state.child.is_some() && fresh {
+            let (route_mtu, route_advmss) = clamp_values(config.mtu);
+            let (prefixes, mut errors) = clamp_prefixes(
+                &state.kernel_routes,
+                &state.routes,
+                state.endpoint_id.as_deref(),
+            );
+            let tun = config.tun.as_deref().unwrap_or_default();
+            let mut clamped = Vec::new();
+            for prefix in &prefixes {
+                match clamp_route(tun, prefix, route_mtu, route_advmss).await {
+                    Ok(()) => clamped.push(prefix.clone()),
+                    Err(error) => errors.push(error),
+                }
+            }
+            let clamp_error = (!errors.is_empty()).then(|| errors.join("; "));
+            if clamp_error != state.clamp_error {
+                if let Some(error) = &clamp_error {
+                    eprintln!("myceliumd: iroh-tun: route clamp: {error}");
+                }
+            }
+            state.route_mtu = Some(route_mtu);
+            state.route_advmss = Some(route_advmss);
+            state.clamped_routes = clamped;
+            state.clamp_error = clamp_error;
+        } else {
+            state.clear_clamp();
+        }
+
+        let running = state.child.is_some() || config.external;
         if config.external && !fresh {
             note(
                 &mut state,
@@ -582,6 +670,7 @@ impl Supervisor {
     pub async fn stop(&self) {
         let mut state = self.state.lock().await;
         stop_child(&mut state).await;
+        state.clear_clamp();
         state.retry_at = None;
     }
 
@@ -632,6 +721,10 @@ impl Supervisor {
             "last_error": state.last_error,
             "identity_address": state.identity_address,
             "address_error": state.address_error,
+            "route_mtu": state.route_mtu,
+            "route_advmss": state.route_advmss,
+            "clamped_routes": state.clamped_routes,
+            "clamp_error": state.clamp_error,
             "log": self.paths.log.display().to_string(),
             "status_file": config
                 .as_ref()
@@ -692,6 +785,162 @@ async fn assign_identity_address(_tun: &str, _address: &str) -> Result<(), Strin
     // No `ip` contract off Linux; external mode's wrapper owns assignment
     // there. Reported, not silently skipped.
     Err("identity address assignment is Linux-only in daemon-spawned mode".into())
+}
+
+/// The metrics to clamp with, given the configured device MTU. The fleet
+/// pair (1000/800) is the ceiling: a device configured smaller than that
+/// must not be handed a route MTU above its own MTU or an MSS whose
+/// segments would not fit the device, and a device configured larger does
+/// not raise the clamp, because the bound is the QUIC datagram, not the
+/// device.
+fn clamp_values(tun_mtu: u16) -> (u16, u16) {
+    let route_mtu = ROUTE_MTU.min(tun_mtu);
+    // 60 bytes is the IPv6 + TCP header; the IPv4 header is smaller, so
+    // this bound is safe for both families.
+    let route_advmss = ROUTE_ADVMSS.min(route_mtu.saturating_sub(60));
+    (route_mtu, route_advmss)
+}
+
+/// Which of the child's kernel routes to clamp, and what was refused.
+///
+/// Every kernel route is clamped except a prefix known to route to this
+/// node's own endpoint: no packet to ourselves traverses a QUIC datagram,
+/// and local delivery semantics are not ours to metric. A kernel route
+/// with no matching learned route is clamped anyway — it points into the
+/// tun, so whatever uses it needs the clamp, and failing safe beats
+/// trusting a status document to be internally consistent. If the same
+/// prefix is claimed by both self and a peer, the peer wins.
+///
+/// Prefixes come from the child's status file, so they are validated and
+/// normalized here and never reach `ip` unexamined: a malformed entry, or
+/// a default route no tunnel may claim, is an error in the report, not an
+/// argv entry. Both families are clamped; IPv4 has the same datagram
+/// bound and only a fragmentation-needed notice the peer may ignore.
+fn clamp_prefixes(
+    kernel_routes: &[String],
+    routes: &[StatusRoute],
+    endpoint_id: Option<&str>,
+) -> (Vec<String>, Vec<String>) {
+    let normalized = |want_self: bool| -> BTreeSet<String> {
+        routes
+            .iter()
+            .filter(|route| (Some(route.peer.as_str()) == endpoint_id) == want_self)
+            .filter_map(|route| normalize_prefix(&route.prefix).ok())
+            .collect()
+    };
+    let self_only: BTreeSet<String> = normalized(true)
+        .difference(&normalized(false))
+        .cloned()
+        .collect();
+    let mut prefixes = BTreeSet::new();
+    let mut errors = Vec::new();
+    for value in kernel_routes {
+        match normalize_prefix(value) {
+            Ok(prefix) if self_only.contains(&prefix) => {}
+            Ok(prefix) => {
+                prefixes.insert(prefix);
+            }
+            Err(error) => errors.push(format!("kernel route not clamped: {error}")),
+        }
+    }
+    (prefixes.into_iter().collect(), errors)
+}
+
+/// `ip route show` output names this device as the route's device. Token
+/// match, not substring: `mycelium0` must not match `mycelium01`.
+fn route_show_names_dev(output: &str, tun: &str) -> bool {
+    let tokens: Vec<&str> = output.split_whitespace().collect();
+    tokens
+        .windows(2)
+        .any(|pair| pair[0] == "dev" && pair[1] == tun)
+}
+
+/// Arguments for the clamp itself. `change`, not `replace`: the route is
+/// the child's to create and delete, and `replace` would resurrect a
+/// route the child had just withdrawn if this tick read a status document
+/// written before the withdrawal — a stale route the child's diff-only
+/// reconcile would then never remove. `change` on an existing route is
+/// idempotent and on an absent route is an honest error, retried next
+/// tick once the child has actually installed it.
+fn clamp_command(prefix: &str, tun: &str, route_mtu: u16, route_advmss: u16) -> Vec<String> {
+    let family = if prefix.contains(':') { "-6" } else { "-4" };
+    vec![
+        family.into(),
+        "route".into(),
+        "change".into(),
+        prefix.into(),
+        "dev".into(),
+        tun.into(),
+        "mtu".into(),
+        route_mtu.to_string(),
+        "advmss".into(),
+        route_advmss.to_string(),
+    ]
+}
+
+/// Clamp one kernel route. Linux-only, like identity assignment: the
+/// packaged daemon runs there with iproute2, and the helper installs
+/// routes by exec'ing bare `ip` from PATH. The route is first shown to
+/// exist on this device — a prefix the operator has since pointed
+/// elsewhere is theirs, not ours to re-metric — then changed in place.
+#[cfg(target_os = "linux")]
+async fn clamp_route(
+    tun: &str,
+    prefix: &str,
+    route_mtu: u16,
+    route_advmss: u16,
+) -> Result<(), String> {
+    let family = if prefix.contains(':') { "-6" } else { "-4" };
+    let shown = tokio::time::timeout(
+        Duration::from_secs(5),
+        tokio::process::Command::new("ip")
+            .args([family, "route", "show", "exact", prefix])
+            .output(),
+    )
+    .await
+    .map_err(|_| format!("clamp {prefix} dev {tun}: ip route show timed out"))?
+    .map_err(|error| format!("clamp {prefix} dev {tun}: run ip: {error}"))?;
+    if !shown.status.success() {
+        return Err(format!(
+            "clamp {prefix} dev {tun}: ip route show: {}",
+            String::from_utf8_lossy(&shown.stderr).trim()
+        ));
+    }
+    if !route_show_names_dev(&String::from_utf8_lossy(&shown.stdout), tun) {
+        return Err(format!(
+            "clamp {prefix} dev {tun}: route is not installed on {tun}; not creating or moving it"
+        ));
+    }
+    let output = tokio::time::timeout(
+        Duration::from_secs(5),
+        tokio::process::Command::new("ip")
+            .args(clamp_command(prefix, tun, route_mtu, route_advmss))
+            .output(),
+    )
+    .await
+    .map_err(|_| format!("clamp {prefix} dev {tun}: ip timed out"))?
+    .map_err(|error| format!("clamp {prefix} dev {tun}: run ip: {error}"))?;
+    if output.status.success() {
+        return Ok(());
+    }
+    Err(format!(
+        "clamp {prefix} dev {tun}: {}",
+        String::from_utf8_lossy(&output.stderr).trim()
+    ))
+}
+
+#[cfg(not(target_os = "linux"))]
+async fn clamp_route(
+    tun: &str,
+    prefix: &str,
+    _route_mtu: u16,
+    _route_advmss: u16,
+) -> Result<(), String> {
+    // No `ip` contract off Linux; external mode's wrapper owns routes
+    // there. Reported, not silently skipped.
+    Err(format!(
+        "clamp {prefix} dev {tun}: route clamp is Linux-only in daemon-spawned mode"
+    ))
 }
 
 fn load_config(path: &Path) -> Result<Option<Config>, String> {
@@ -1142,6 +1391,10 @@ sleep 30
         assert_eq!(report["running"], serde_json::json!(true));
         assert!(report["publishing"].as_bool().unwrap());
         assert!(report["pid"].is_null(), "no child belongs to this daemon");
+        assert!(
+            report["route_mtu"].is_null() && report["clamped_routes"] == serde_json::json!([]),
+            "external mode's wrapper owns the clamp; the daemon claims none"
+        );
         supervisor.stop().await;
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1244,6 +1497,13 @@ exit 1
         assert_eq!(report["publishing"], serde_json::json!(false));
         assert!(report["pid"].is_null(), "child was stopped");
         assert_eq!(report["peer_routes"], serde_json::json!(0));
+        assert!(
+            report["route_mtu"].is_null()
+                && report["route_advmss"].is_null()
+                && report["clamped_routes"] == serde_json::json!([])
+                && report["clamp_error"].is_null(),
+            "disable clears every clamp claim"
+        );
         supervisor.stop().await;
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1345,5 +1605,117 @@ exit 1
             .unwrap()
             .unwrap();
         assert!(!projected.value.attributes.contains_key("addresses"));
+    }
+
+    #[test]
+    fn the_clamp_command_names_family_prefix_device_and_metrics() {
+        assert_eq!(
+            clamp_command("fd7a:115c:a1f0::7/128", "mycelium0", 1000, 800),
+            vec![
+                "-6",
+                "route",
+                "change",
+                "fd7a:115c:a1f0::7/128",
+                "dev",
+                "mycelium0",
+                "mtu",
+                "1000",
+                "advmss",
+                "800"
+            ]
+        );
+        assert_eq!(
+            clamp_command("10.42.0.0/24", "mycelium0", 1000, 800)[0],
+            "-4",
+            "IPv4 routes ride the same datagrams and are clamped too"
+        );
+    }
+
+    #[test]
+    fn clamp_values_are_the_fleet_pair_capped_by_the_device() {
+        assert_eq!(clamp_values(1280), (1000, 800));
+        assert_eq!(
+            clamp_values(9000),
+            (1000, 800),
+            "a larger device does not raise the datagram bound"
+        );
+        assert_eq!(
+            clamp_values(900),
+            (900, 800),
+            "a smaller device caps the route MTU; 800 + 60 still fits"
+        );
+        assert_eq!(
+            clamp_values(576),
+            (576, 516),
+            "the MSS must leave room for the IPv6/TCP header"
+        );
+    }
+
+    #[test]
+    fn clamp_prefixes_skip_self_and_refuse_what_ip_must_not_see() {
+        let routes = vec![
+            route("fd7a:115c:a1f0::1/128", "own"),
+            route("fd7a:115c:a1f0::2/128", "peer"),
+            route("10.42.0.7/24", "peer"),
+        ];
+        let kernel = vec![
+            "fd7a:115c:a1f0::1/128".to_owned(),
+            "fd7a:115c:a1f0::2/128".to_owned(),
+            "fd7a:115c:a1f0::2/128".to_owned(),
+            "10.42.0.7/24".to_owned(),
+            "fd7a:115c:a1f0::9/128".to_owned(),
+            "not-a-prefix".to_owned(),
+            "0.0.0.0/0".to_owned(),
+            "fd7a:115c:a1f0::3/129".to_owned(),
+        ];
+        let (prefixes, errors) = clamp_prefixes(&kernel, &routes, Some("own"));
+        assert_eq!(
+            prefixes,
+            vec![
+                "10.42.0.0/24",
+                "fd7a:115c:a1f0::2/128",
+                "fd7a:115c:a1f0::9/128"
+            ],
+            "peer and unmatched kernel routes clamp, normalized and deduped; self does not"
+        );
+        assert_eq!(errors.len(), 3, "{errors:?}");
+        assert!(errors.iter().all(|error| error.contains("not clamped")));
+    }
+
+    #[test]
+    fn a_prefix_claimed_by_self_and_a_peer_is_clamped() {
+        let routes = vec![
+            route("fd7a:115c:a1f0::1/128", "own"),
+            route("fd7a:115c:a1f0::1/128", "peer"),
+        ];
+        let kernel = vec!["fd7a:115c:a1f0::1/128".to_owned()];
+        let (prefixes, errors) = clamp_prefixes(&kernel, &routes, Some("own"));
+        assert_eq!(prefixes, kernel);
+        assert!(errors.is_empty());
+    }
+
+    #[test]
+    fn route_show_must_name_this_exact_device() {
+        assert!(route_show_names_dev(
+            "fd7a:115c:a1f0::2 dev mycelium0 proto static metric 1024 pref medium",
+            "mycelium0"
+        ));
+        assert!(
+            !route_show_names_dev("fd7a:115c:a1f0::2 dev mycelium01 proto static", "mycelium0"),
+            "a prefix of another device name is not this device"
+        );
+        assert!(!route_show_names_dev("", "mycelium0"));
+    }
+
+    #[tokio::test]
+    async fn the_report_claims_no_clamp_until_a_pass_has_run() {
+        let dir = temp_dir("clamp-report");
+        let supervisor = Supervisor::at(Paths::under(&dir));
+        let report = supervisor.report("neo", now()).await;
+        assert!(report["route_mtu"].is_null());
+        assert!(report["route_advmss"].is_null());
+        assert_eq!(report["clamped_routes"], serde_json::json!([]));
+        assert!(report["clamp_error"].is_null());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
