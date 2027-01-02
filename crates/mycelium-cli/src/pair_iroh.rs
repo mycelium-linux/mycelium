@@ -307,6 +307,7 @@ pub(crate) fn install_seed(
         public_relays,
         direct_first: true,
         seeds: vec![seed],
+        ..Default::default()
     };
     config.validate()?;
     std::fs::create_dir_all(home).map_err(|e| e.to_string())?;
