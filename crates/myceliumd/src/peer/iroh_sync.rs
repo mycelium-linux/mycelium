@@ -140,6 +140,131 @@ pub struct SyncConfig {
     pub direct_first: bool,
     #[serde(default)]
     pub seeds: Vec<SyncRendezvous>,
+    /// Battery/mobile nodes trade repair latency for wakeups: slower
+    /// candidate scans and hint gossip, longer retry quarantine.
+    #[serde(default)]
+    pub device_class: DeviceClass,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DeviceClass {
+    #[default]
+    Standard,
+    Battery,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RetryPolicy {
+    base_delay: u64,
+    max_delay: u64,
+    permanent_delay: u64,
+    candidate_interval: u64,
+    hint_interval: u64,
+    hint_ttl: u64,
+    stable_success: u64,
+}
+
+impl DeviceClass {
+    fn policy(self) -> RetryPolicy {
+        match self {
+            Self::Standard => RetryPolicy {
+                base_delay: 5,
+                max_delay: 300,
+                permanent_delay: 3_600,
+                candidate_interval: 5,
+                hint_interval: 30,
+                hint_ttl: 120,
+                stable_success: 60,
+            },
+            Self::Battery => RetryPolicy {
+                base_delay: 30,
+                max_delay: 900,
+                permanent_delay: 21_600,
+                candidate_interval: 60,
+                hint_interval: 300,
+                hint_ttl: 900,
+                stable_success: 300,
+            },
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct RetryState {
+    next: u64,
+    delay: u64,
+    fingerprint: String,
+    permanent: bool,
+}
+
+/// Identity of what would be dialed, excluding observation timestamps:
+/// a fresh hint for the same endpoint/addresses must not release a
+/// quarantine, but a changed seed/observation must.
+fn seed_fingerprint(seed: &SyncRendezvous) -> String {
+    let mut parts = vec![seed.endpoint.endpoint_id.clone(), seed.server_name.clone()];
+    parts.extend(
+        seed.endpoint
+            .direct_addresses
+            .iter()
+            .map(ToString::to_string),
+    );
+    parts.extend(seed.endpoint.relay_urls.iter().cloned());
+    parts.join("|")
+}
+
+/// Auth failures that retrying the same seed cannot fix: the peer cert
+/// chains to an unknown issuer, is badly signed, or is rejected by
+/// inner mTLS. Timeouts/refusals stay transient.
+fn permanent_auth_failure(error: &str) -> bool {
+    let error = error.to_ascii_lowercase();
+    [
+        "unknownissuer",
+        "unknown issuer",
+        "badsignature",
+        "bad signature",
+        "invalid peer certificate",
+        "certificate verify failed",
+        "certificate verification failed",
+        "authentication failed",
+        "unknownca",
+        "unknown ca",
+        "self-signed certificate",
+        "self signed certificate",
+    ]
+    .iter()
+    .any(|needle| error.contains(needle))
+}
+
+fn next_retry(
+    policy: RetryPolicy,
+    previous: Option<&RetryState>,
+    fingerprint: String,
+    outcome: Result<u64, bool>,
+    at: u64,
+) -> RetryState {
+    // outcome: Ok(session_seconds) or Err(permanent_auth)
+    let previous_delay = previous.map_or(policy.base_delay, |state| state.delay);
+    let (delay, permanent) = match outcome {
+        Ok(seconds) if seconds >= policy.stable_success => (policy.base_delay, false),
+        // A short-lived success is a flap, not health: keep backing off
+        // instead of resetting to the base cadence.
+        Ok(_) => (
+            previous_delay.saturating_mul(2).min(policy.max_delay),
+            false,
+        ),
+        Err(true) => (policy.permanent_delay, true),
+        Err(false) => (
+            previous_delay.saturating_mul(2).min(policy.max_delay),
+            false,
+        ),
+    };
+    RetryState {
+        next: at + delay,
+        delay,
+        fingerprint,
+        permanent,
+    }
 }
 
 fn default_direct_first() -> bool {
@@ -393,34 +518,41 @@ pub(super) async fn start(mesh: Arc<Mesh>, tls: &TlsSettings) -> Result<(), AnyE
     let outgoing_mesh = mesh.clone();
     let outgoing_endpoint = endpoint.clone();
     tokio::spawn(async move {
-        let mut running = BTreeMap::<String, tokio::task::JoinHandle<Result<(), AnyError>>>::new();
-        let mut retries = BTreeMap::<String, (u64, u64)>::new();
+        let policy = config.device_class.policy();
+        let mut running =
+            BTreeMap::<String, (tokio::task::JoinHandle<Result<(), AnyError>>, u64, String)>::new();
+        let mut retries = BTreeMap::<String, RetryState>::new();
         let configured: BTreeSet<_> = config
             .seeds
             .iter()
             .map(|seed| seed.endpoint.endpoint_id.clone())
             .collect();
         // Give the concurrently starting TCP connector first opportunity.
-        tokio::time::sleep(Duration::from_secs(5)).await;
+        tokio::time::sleep(Duration::from_secs(policy.candidate_interval)).await;
         loop {
             let at = now();
             let finished: Vec<_> = running
                 .iter()
-                .filter(|(_, task)| task.is_finished())
+                .filter(|(_, (task, _, _))| task.is_finished())
                 .map(|(id, _)| id.clone())
                 .collect();
             for id in finished {
-                let task = running.remove(&id).unwrap();
-                match task.await {
-                    Ok(Ok(())) => {
-                        retries.insert(id, (at + 5, 5));
-                    }
+                let (task, started, fingerprint) = running.remove(&id).unwrap();
+                let outcome = match task.await {
+                    Ok(Ok(())) => Ok(at.saturating_sub(started)),
                     result => {
                         eprintln!("myceliumd: Iroh fallback {id}: {result:?}");
-                        let delay = retries.get(&id).map_or(5, |(_, delay)| (delay * 2).min(60));
-                        retries.insert(id, (at + delay, delay));
+                        Err(permanent_auth_failure(&format!("{result:?}")))
                     }
+                };
+                let state = next_retry(policy, retries.get(&id), fingerprint, outcome, at);
+                if state.permanent {
+                    eprintln!(
+                        "myceliumd: Iroh fallback {id} quarantined {}s (permanent auth failure; released early if seed/hints change)",
+                        state.delay
+                    );
                 }
+                retries.insert(id, state);
             }
             let candidates = candidates(&outgoing_mesh, &config.seeds, at).await;
             retries.retain(|id, _| candidates.contains_key(id) || running.contains_key(id));
@@ -428,8 +560,17 @@ pub(super) async fn start(mesh: Arc<Mesh>, tls: &TlsSettings) -> Result<(), AnyE
                 if running.len() >= LIMIT {
                     break;
                 }
-                if running.contains_key(&id) || retries.get(&id).is_some_and(|(next, _)| *next > at)
+                if running.contains_key(&id) {
+                    continue;
+                }
+                // A changed seed/observation releases quarantine/backoff.
+                if retries
+                    .get(&id)
+                    .is_some_and(|state| state.fingerprint != seed_fingerprint(&seed))
                 {
+                    retries.remove(&id);
+                }
+                if retries.get(&id).is_some_and(|state| state.next > at) {
                     continue;
                 }
                 // Discovery adds sparse repair edges, not an all-to-all mesh.
@@ -454,11 +595,20 @@ pub(super) async fn start(mesh: Arc<Mesh>, tls: &TlsSettings) -> Result<(), AnyE
                 let mesh = outgoing_mesh.clone();
                 let endpoint = outgoing_endpoint.clone();
                 let connector = connector.clone();
-                running.insert(id, tokio::spawn(dial_once(mesh, endpoint, connector, seed)));
+                let fingerprint = seed_fingerprint(&seed);
+                running.insert(
+                    id,
+                    (
+                        tokio::spawn(dial_once(mesh, endpoint, connector, seed)),
+                        at,
+                        fingerprint,
+                    ),
+                );
             }
-            tokio::time::sleep(Duration::from_secs(5)).await;
+            tokio::time::sleep(Duration::from_secs(policy.candidate_interval)).await;
         }
     });
+    let hint_policy = config.device_class.policy();
     tokio::spawn(async move {
         loop {
             let addr = endpoint.addr();
@@ -475,7 +625,7 @@ pub(super) async fn start(mesh: Arc<Mesh>, tls: &TlsSettings) -> Result<(), AnyE
                     direct_addresses: portable_addresses(addr.ip_addrs().copied(), &preferred),
                     relay_urls: addr.relay_urls().map(ToString::to_string).collect(),
                     observed_at: at,
-                    expires_at: at + 120,
+                    expires_at: at + hint_policy.hint_ttl,
                 },
             };
             let result: Result<(), AnyError> = (|| {
@@ -508,7 +658,7 @@ pub(super) async fn start(mesh: Arc<Mesh>, tls: &TlsSettings) -> Result<(), AnyE
             {
                 eprintln!("myceliumd: Iroh hint gossip: {error}");
             }
-            tokio::time::sleep(Duration::from_secs(30)).await;
+            tokio::time::sleep(Duration::from_secs(hint_policy.hint_interval)).await;
         }
     });
     Ok(())
@@ -717,14 +867,16 @@ mod tests {
         assert!(SyncConfig {
             public_relays: false,
             direct_first: true,
-            seeds: vec![r.clone(), r]
+            seeds: vec![r.clone(), r],
+            ..Default::default()
         }
         .validate()
         .is_err());
         assert!(SyncConfig {
             public_relays: true,
             direct_first: false,
-            seeds: vec![]
+            seeds: vec![],
+            ..Default::default()
         }
         .validate()
         .is_err());
@@ -733,6 +885,65 @@ mod tests {
         let parsed: SyncConfig =
             serde_json::from_str(r#"{"public_relays":true,"seeds":[]}"#).unwrap();
         assert!(parsed.direct_first);
+    }
+
+    #[test]
+    fn permanent_auth_quarantine_and_transient_backoff() {
+        let policy = DeviceClass::Battery.policy();
+        assert!(permanent_auth_failure("UnknownIssuer"));
+        assert!(permanent_auth_failure(
+            "invalid peer certificate: BadSignature"
+        ));
+        assert!(!permanent_auth_failure("connection timed out"));
+        let state = next_retry(policy, None, "fp".into(), Err(true), 100);
+        assert!(state.permanent);
+        assert_eq!(state.next, 100 + 21_600);
+        let mut state = next_retry(policy, None, "fp".into(), Err(false), 0);
+        assert_eq!(state.delay, 60);
+        for _ in 0..10 {
+            state = next_retry(policy, Some(&state), "fp".into(), Err(false), state.next);
+        }
+        assert_eq!(state.delay, policy.max_delay);
+    }
+
+    #[test]
+    fn short_success_does_not_reset_backoff() {
+        let policy = DeviceClass::Standard.policy();
+        let previous = RetryState {
+            next: 0,
+            delay: 40,
+            fingerprint: "fp".into(),
+            permanent: false,
+        };
+        let flap = next_retry(policy, Some(&previous), "fp".into(), Ok(10), 100);
+        assert_eq!(flap.delay, 80);
+        let stable = next_retry(policy, Some(&previous), "fp".into(), Ok(600), 100);
+        assert_eq!(stable.delay, policy.base_delay);
+    }
+
+    #[test]
+    fn device_class_intervals_and_config_default() {
+        let parsed: SyncConfig =
+            serde_json::from_str(r#"{"public_relays":true,"seeds":[]}"#).unwrap();
+        assert_eq!(parsed.device_class, DeviceClass::Standard);
+        let parsed: SyncConfig =
+            serde_json::from_str(r#"{"public_relays":true,"seeds":[],"device_class":"battery"}"#)
+                .unwrap();
+        let policy = parsed.device_class.policy();
+        assert_eq!(policy.candidate_interval, 60);
+        assert_eq!(policy.hint_interval, 300);
+        assert!(policy.hint_ttl > policy.hint_interval);
+    }
+
+    #[test]
+    fn seed_fingerprint_ignores_observation_time() {
+        let mut a = rendezvous();
+        let b = a.clone();
+        a.endpoint.observed_at += 500;
+        a.endpoint.expires_at += 500;
+        assert_eq!(seed_fingerprint(&a), seed_fingerprint(&b));
+        a.server_name = "other.test".into();
+        assert_ne!(seed_fingerprint(&a), seed_fingerprint(&b));
     }
 
     #[test]

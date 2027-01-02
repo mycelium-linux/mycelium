@@ -56,7 +56,7 @@ mod iroh_sync;
 #[cfg(feature = "iroh-sync")]
 pub(crate) use iroh_sync::transport_key;
 #[cfg(feature = "iroh-sync")]
-pub use iroh_sync::{SyncConfig, SyncRendezvous};
+pub use iroh_sync::{DeviceClass, SyncConfig, SyncRendezvous};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PeerView {
